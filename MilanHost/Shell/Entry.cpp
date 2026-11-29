@@ -213,7 +213,18 @@ void InitSDKBasics(::LESDK::Initializer& Context)
 {
     // Cannot use logging here because that is dependent on GMalloc.
     GMalloc = Context.ResolveTyped<FMallocLike*>(BUILTIN_GMALLOC_RIP);
-    assert(GMalloc != nullptr && *GMalloc != nullptr);
+    assert(GMalloc != nullptr);
+
+    // Constantly poll GMalloc until it's available
+    // on some systems GMalloc isn't available yet
+    constexpr ULONGLONG k_allocatorTimeoutMs = 30'000;
+    std::atomic_ref<FMallocLike*> const Allocator{ *GMalloc };
+    ULONGLONG const Deadline = ::GetTickCount64() + k_allocatorTimeoutMs;
+    while (Allocator.load(std::memory_order_acquire) == nullptr && ::GetTickCount64() < Deadline)
+    {
+        ::SwitchToThread();
+    }
+    assert(*GMalloc != nullptr);
 
     // If this doesn't hard crash we should be good to go...
     void* const BogusAllocation = (*GMalloc)->Malloc(4, UN_DEFAULT_ALIGNMENT);
