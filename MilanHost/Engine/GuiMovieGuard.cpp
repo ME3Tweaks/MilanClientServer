@@ -9,11 +9,11 @@
 
 // USFXGUIMovie vtable slot 119, called every frame by Update(). Reads GetPC()->PlayerInput->bUsingGamepad with no null checks which can cause null pointer access
 #define GLOBAL_USFXGUIMOVIE_USINGGAMEPAD_PHOOK \
-    ::LESDK::Address::FromPostHook(/* 48 83 EC 28 E8 */ "?? ?? ?? ?? 48 8B 88 DC 06 00 00 F6 81 FC 01 00 00 01")
+    ::LESDK::Address::FromPostHook(/* 48 83 EC 28 E8 */ "?? ?? ?? ?? 48 8B 88 DC 06 00 00 F6 81 FC 01 00 00 01 74")
 
 // GEngine->GamePlayers(LocalPlayerIndex)->Actor, or null
 #define GLOBAL_USFXGUIMOVIE_GETMOVIEPLAYER \
-    ::LESDK::Address::FromPattern("8B 81 B8 01 00 00 85 C0 79 08 33 C0 89 81 B8 01 00 00 48 8B 15 ?? ?? ?? ?? 3B 82 A0 04 00 00 7D 18")
+    ::LESDK::Address::FromPattern("8B 81 B8 01 00 00 85 C0 79 08 33 C0 89 81 B8 01 00 00 48 8B 15 ?? ?? ?? ?? 3B 82 A0 04 00 00 7D 18 48")
 
 
 namespace GuiMovieGuard

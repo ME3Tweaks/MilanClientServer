@@ -12,11 +12,11 @@
 
 // UBioPlayerInput vtable slot 95 - we re-invoke this to chain aliases together
 #define GLOBAL_UBIOPLAYERINPUT_EXECINPUTCOMMANDS_PHOOK \
-    ::LESDK::Address::FromPostHook(/* 48 8B C4 55 56 */ "57 41 54 41 55 41 56 41 57 48 8D A8 68 FD FF FF 48 81 EC 60")
+    ::LESDK::Address::FromPostHook(/* 48 8B C4 55 56 */ "57 41 54 41 55 41 56 41 57 48 8D A8 68 FD FF FF 48 81 EC 60 03")
 
 // Runs an `Exclusive` command and returns the bool marking it consumed (or not)
 #define GLOBAL_UBIOPLAYERINPUT_EXECEXCLUSIVE_PHOOK \
-    ::LESDK::Address::FromPostHook(/* 48 8B C4 48 89 */ "50 10 57 41 56 41 57 48 83 EC 60 48 C7 40 C0")
+    ::LESDK::Address::FromPostHook(/* 48 8B C4 48 89 */ "50 10 57 41 56 41 57 48 83 EC 60 48 C7 40 C0 FE")
 
 
 namespace InputActionGroup

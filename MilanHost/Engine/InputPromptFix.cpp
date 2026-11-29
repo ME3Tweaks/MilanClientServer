@@ -20,19 +20,19 @@
 
 // Native non-UFunction binding collector. The last two parameters are parallel output arrays
 #define GLOBAL_USFXGAMEMODEMANAGER_COLLECTBINDINGS_PHOOK \
-    ::LESDK::Address::FromPostHook(/* 80 FA 19 0F 83 */ "AD 02 00 00 48 8B C4 48 89 48 08 57")
+    ::LESDK::Address::FromPostHook(/* 80 FA 19 0F 83 */ "AD 02 00 00 48 8B C4 48 89 48 08 57 41")
 
 // Replaces an alias's keys in a mode, removing the key from conflicting bindings
 #define GLOBAL_USFXGAMEMODEMANAGER_REPLACEBINDINGS_PHOOK \
-    ::LESDK::Address::FromPostHook(/* 80 FA 19 0F 83 */ "56 06 00 00 48 8B C4 55 41 54 41 55")
+    ::LESDK::Address::FromPostHook(/* 80 FA 19 0F 83 */ "56 06 00 00 48 8B C4 55 41 54 41 55 41")
 
 // Loads/saves the profile's bindings
 #define GLOBAL_USFXGAMEMODEMANAGER_SERIALIZEBINDINGS_PHOOK \
-    ::LESDK::Address::FromPostHook(/* 40 55 56 57 41 */ "54 41 55 41 56 41 57 48 8D 6C 24 C0 48 81 EC 40 01 00 00 48 C7 45 90")
+    ::LESDK::Address::FromPostHook(/* 40 55 56 57 41 */ "54 41 55 41 56 41 57 48 8D 6C 24 C0 48 81 EC 40 01 00 00 48 C7 45 90 FE")
 
 // BioSFHandler_PCOptions.ProcessInput during key capture when assigning a keybinding
 #define GLOBAL_UBIOSFHANDLER_PCOPTIONS_CAPTUREKEY_PHOOK \
-    ::LESDK::Address::FromPostHook(/* 48 8B C4 4C 89 */ "40 18 55 41 54 41 55 41 56 41 57 48 8D 68 B1 48 81 EC C0")
+    ::LESDK::Address::FromPostHook(/* 48 8B C4 4C 89 */ "40 18 55 41 54 41 55 41 56 41 57 48 8D 68 B1 48 81 EC C0 00")
 
 // Stack FMemoryReader used for profile loads and reading its string
 #define GLOBAL_FMEMORYREADER_VTABLE_RVA         ::LESDK::Address::FromOffset(0x107FBD0)
