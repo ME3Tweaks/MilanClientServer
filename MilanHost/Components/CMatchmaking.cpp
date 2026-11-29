@@ -3117,13 +3117,16 @@ namespace
             Done(S);
     }
 
-    // "Communicating..." in the loading movie's corner while a quick match searches or connects to
-    // its host. That movie outlives levels, so the indicator follows the search state, not the UI.
+    // Handles the Communicating... corner indicator
     void TickSearchIndicator(MatchmakingState& S)
     {
         UGameEngine* const Engine = GameEngine();
-        bool const Connecting = !S.QuickMatchTarget.empty() && Engine != nullptr && (Engine->GPendingLevel != nullptr || Engine->TravelURL.Length() > 0);
-        bool const Searching = S.Role == EMatchmakingRole::Joiner && !S.JoinedReported && (static_cast<bool>(S.QuickMatchDone) || Connecting);
+        bool const Traveling = Engine != nullptr && (Engine->GPendingLevel != nullptr || Engine->TravelURL.Length() > 0);
+        // If invite code is being redeemed
+        bool const Redeeming = !S.InviteCode.empty() && S.ReservationId.empty();
+        bool const Connecting = Traveling && (!S.QuickMatchTarget.empty() || (!S.InviteCode.empty() && S.TravelIssued));
+        bool const Searching = S.Role == EMatchmakingRole::Joiner && !S.JoinedReported
+            && (static_cast<bool>(S.QuickMatchDone) || Redeeming || Connecting);
         if (Searching == S.SearchIndicatorShown) {
             return;
         }
@@ -3604,6 +3607,40 @@ CMatchmaking::EJoinCodeResult CMatchmaking::QueueJoinCode(std::string Code)
 
     QueueJoin(*mp_state, std::move(Code), L"join code dialog");
     return EJoinCodeResult::Queued;
+}
+
+bool CMatchmaking::IsRedeemingJoinCode() const
+{
+    if (mp_state == nullptr)
+    {
+        return false;
+    }
+    if (!mp_state->PendingJoin.empty())
+    {
+        // Pending join in progress
+        return true;
+    }
+    // Check if rejoining via host migration
+    return mp_state->Role == EMatchmakingRole::Joiner && !mp_state->InviteCode.empty() && mp_state->ReservationId.empty() && !mp_state->JoinedReported;
+}
+
+void CMatchmaking::CancelJoinCode()
+{
+    if (mp_state == nullptr || !IsRedeemingJoinCode())
+    {
+        return;
+    }
+
+    // Abort join, clear pending
+    MILAN_INFOW(ELOG_Matchmaking, L"join code cancelled by the player");
+    mp_state->PendingJoin.clear();
+    mp_state->PendingJoinLeftGame = false;
+    mp_state->PendingJoinLeftMainMenu = false;
+    if (mp_state->Role == EMatchmakingRole::Joiner)
+    {
+        // Ignore replies
+        Leave(*mp_state);
+    }
 }
 
 bool CMatchmaking::On_KickPlayer(USFXOnlineComponentBlazeGame* const Game, FUniqueNetId const& PlayerId)

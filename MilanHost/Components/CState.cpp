@@ -236,6 +236,8 @@ namespace
         static SFXName const k_getServerPassword{ L"GetServerPassword", 0 };
         static SFXName const k_applySettings{ L"ApplySettings", 0 };
         static SFXName const k_joinByCode{ L"JoinByCode", 0 };
+        static SFXName const k_isJoiningByCode{ L"IsJoiningByCode", 0 };
+        static SFXName const k_cancelJoinByCode{ L"CancelJoinByCode", 0 };
         static SFXName const k_setQuickMatchExpandedLobbies{ L"SetQuickMatchExpandedLobbies", 0 };
         static SFXName const k_getModVersion{ L"GetModVersion", 0 };
         static SFXName const k_requestGalaxyStats{ L"RequestGalaxyStats", 0 };
@@ -317,6 +319,15 @@ namespace
                 // Set result value
                 *static_cast<int*>(Result) = static_cast<int>(Joined);
             }
+        }
+        else if (Function == k_isJoiningByCode)
+        {
+            // Polled by the Joining box
+            ReturnBool(COMPONENT(CMatchmaking).IsRedeemingJoinCode());
+        }
+        else if (Function == k_cancelJoinByCode)
+        {
+            COMPONENT(CMatchmaking).CancelJoinCode();
         }
         else if (Function == k_setQuickMatchExpandedLobbies)
         {

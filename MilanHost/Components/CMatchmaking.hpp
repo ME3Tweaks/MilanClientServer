@@ -94,6 +94,12 @@ public:
      */
     EJoinCodeResult QueueJoinCode(std::string Code);
 
+    /** Returns if a code is being redeemed to a reservation */
+    bool IsRedeemingJoinCode() const;
+
+    /** Aborts requesting a reservation */
+    void CancelJoinCode();
+
     /** How a menu Quick Match ended. The failures map to the script's distinct error prompts. */
     enum class EQuickMatchOutcome
     {
