@@ -362,6 +362,19 @@ struct GalaxyState
     std::optional<GalaxyStats::Snapshot> Data{};
 };
 
+// Storage cache for the server notice
+struct NoticeState
+{
+    std::string                     Matchmaker{};       // Server notice came from
+    std::string                     Id{};
+    std::wstring                    Text{};             // Text for the notice
+    std::wstring                    UpdateVersion{};    // Server's reported latest game version
+    Clock::time_point               Fetched{};
+    bool                            Pending{ false };
+    bool                            ShowWhenFetched{ false };   // If the notice should show when request completes
+    UWorld*                         UIWorld{ nullptr };     // UIWorld pointer
+};
+
 struct MatchmakingState
 {
     std::shared_ptr<Mailbox>        Box{ std::make_shared<Mailbox>() };
@@ -386,6 +399,7 @@ struct MatchmakingState
     int                             ServerMaxPlayersCeiling{ 0 };   // 0 until known.
     PresenceState                   Presence{};
     GalaxyState                     Galaxy{};
+    NoticeState                     Notice{};
 
     // Current UE3 game socket.
     FSocket* Socket{ nullptr };
@@ -1027,6 +1041,8 @@ namespace
         Next.PendingKickWorld = S.PendingKickWorld;
         Next.Presence = S.Presence;
         Next.Galaxy = std::move(S.Galaxy);
+        Next.Notice = std::move(S.Notice);
+        Next.Notice.Pending = false;
         if (KeepServerInfo)
         {
             Next.ServerMaxPlayersCeiling = S.ServerMaxPlayersCeiling;
@@ -3189,72 +3205,136 @@ namespace
         return Result;
     }
 
-    // Runs on game thread, when the multiplayer menu opens. The server's message of the day shows once
-    // per notice Id, remembered per server in MilanHost.toml, and "update available" shows at most
-    // once per launch
-    void CheckServerNotice(MatchmakingState& S)
+    // Tests if the current notice is for our server and hasn't been seen yet
+    bool IsNoticeUnseen(MatchmakingState const& S)
     {
-        if (S.BaseUrl.empty() || gp_clientConfig == nullptr) {
+        NoticeState const& N = S.Notice;
+        auto isOurServer = gp_clientConfig != nullptr && N.Matchmaker == S.BaseUrl;
+        return isOurServer && !N.Id.empty() && !N.Text.empty() && std::string_view{ gp_clientConfig->SeenNotice(N.Matchmaker).c_str() } != N.Id;
+    }
+
+    // Records the cached notice as seen
+    void RememberNotice(MatchmakingState& S, wchar_t const* const How)
+    {
+        NoticeState const& N = S.Notice;
+        MILAN_INFOW(ELOG_Matchmaking, L"%s notice %S from %S", How, N.Id.c_str(), N.Matchmaker.c_str());
+        gp_clientConfig->RememberNotice(N.Matchmaker, N.Id);
+        game::string Error{};
+        if (!gp_clientConfig->TryWriteSeenNotice(GetLoadConfigPath(), GetConfigPath(), N.Matchmaker, Error))
+        {
+            MILAN_WARNW(ELOG_Matchmaking, L"could not save the shown notice to MilanHost.toml: %S", Error.c_str());
+        }
+    }
+
+    // Shows the cached notice
+    void ShowServerNotice(MatchmakingState& S)
+    {
+        NoticeState const& N = S.Notice;
+        UWorld* const World = CurrentWorld();
+        if (gp_clientConfig == nullptr || N.Matchmaker != S.BaseUrl)
+        {
+            return;
+        }
+        // Notices cannot show while we're joining or searching
+        if (S.MenuWorld == nullptr || S.MenuWorld != World || !S.PendingJoin.empty() || S.Role != EMatchmakingRole::None)
+        {
+            return;
+        }
+        if (N.UIWorld != nullptr && N.UIWorld == World)
+        {
+            return;
+        }
+
+        std::wstring Message{};
+        bool const ShowUpdate = !S.UpdateNoticeShown && !N.UpdateVersion.empty();
+        if (ShowUpdate)
+        {
+            Message = Localize(Text::UpdateAvailable, N.UpdateVersion);
+        }
+        bool const ShowText = IsNoticeUnseen(S);
+        if (ShowText)
+        {
+            Message += Message.empty() ? N.Text : L"\n\n" + N.Text;
+        }
+        if (Message.empty())
+        {
+            return;
+        }
+        if (!ShowMessageBox(Message, L"MilanServerNoticeMsg"))
+        {
+            MILAN_WARNW(ELOG_Matchmaking, L"could not show the matchmaking server's notice");
+            return;
+        }
+
+        S.UpdateNoticeShown = S.UpdateNoticeShown || ShowUpdate;
+        if (ShowText)
+        {
+            RememberNotice(S, L"showed");
+        }
+    }
+
+    // Game thread. Fetches /v1/info for the notices
+    // bShow shows it on completion
+    void FetchServerNotice(MatchmakingState& S, bool const bShow)
+    {
+        if (S.BaseUrl.empty() || gp_clientConfig == nullptr)
+        {
+            return;
+        }
+        S.Notice.ShowWhenFetched = S.Notice.ShowWhenFetched || bShow;
+        if (S.Notice.Pending)
+        {
             return;
         }
 
         std::string Path = "/v1/info?language=" + PercentEncode(GameLanguage());
         if (!S.ModVersion.empty())
             Path += "&gameVersion=" + PercentEncode(S.ModVersion);
-        PostHttp(S, false, L"GET", Path, "", "", [](MatchmakingState& State, MatchmakingNet::HttpResult const& Result)
+        std::string const Matchmaker = S.BaseUrl;
+        S.Notice.Pending = true;
+        PostHttp(S, false, L"GET", Path, "", "", [Matchmaker](MatchmakingState& State, MatchmakingNet::HttpResult const& Result)
             {
+                NoticeState& N = State.Notice;
+                N.Pending = false;
+                bool const bShow = std::exchange(N.ShowWhenFetched, false);
                 // Quietly: the next visit to the menu asks again.
                 json const Info = Result.Status >= 200 && Result.Status < 300 ? json::parse(Result.Body, nullptr, false) : json{};
-                if (!Info.is_object() || gp_clientConfig == nullptr) {
-                    return;
-                }
-                // Never in the way of a join or search that is starting.
-                if (State.MenuWorld == nullptr || State.MenuWorld != CurrentWorld() || !State.PendingJoin.empty() || State.Role != EMatchmakingRole::None)
+                if (!Info.is_object() || Matchmaker != State.BaseUrl)
                 {
                     return;
                 }
 
-                std::wstring Message{};
-                bool const ShowUpdate = !State.UpdateNoticeShown && Info.value("outdated", false) && Info.contains("latestGameVersion") && Info.at("latestGameVersion").is_string();
-                if (ShowUpdate) {
-                    Message = Localize(Text::UpdateAvailable, PlainNoticeText(FromUtf8(Info.at("latestGameVersion").get<std::string>())));
+                N.Matchmaker = Matchmaker;
+                N.Fetched = Clock::now();
+                N.Id.clear();
+                N.Text.clear();
+                N.UpdateVersion.clear();
+                if (Info.value("outdated", false) && Info.contains("latestGameVersion") && Info.at("latestGameVersion").is_string())
+                {
+                    N.UpdateVersion = PlainNoticeText(FromUtf8(Info.at("latestGameVersion").get<std::string>()));
                 }
-
-                std::string NoticeId{};
                 if (auto const Notice = Info.find("notice"); Notice != Info.end() && Notice->is_object())
                 {
                     std::string const Id = Notice->value("id", std::string{});
                     std::wstring const Text = PlainNoticeText(FromUtf8(Notice->value("text", std::string{})));
                     // The server's own limit, so a custom server cannot fill MilanHost.toml.
-                    if (!Id.empty() && Id.size() <= 64 && !Text.empty() && std::string_view{ gp_clientConfig->SeenNotice(State.BaseUrl).c_str() } != Id)
+                    if (!Id.empty() && Id.size() <= 64 && !Text.empty())
                     {
-                        Message += Message.empty() ? Text : L"\n\n" + Text;
-                        NoticeId = Id;
+                        N.Id = Id;
+                        N.Text = Text;
                     }
                 }
-                if (Message.empty()) {
-                    // No message
-                    return;
-                }
-                if (!ShowMessageBox(Message, L"MilanServerNoticeMsg"))
+                if (bShow)
                 {
-                    MILAN_WARNW(ELOG_Matchmaking, L"could not show the matchmaking server's notice");
-                    return;
-                }
-
-                State.UpdateNoticeShown = State.UpdateNoticeShown || ShowUpdate;
-                if (!NoticeId.empty())
-                {
-                    MILAN_INFOW(ELOG_Matchmaking, L"showed notice %S from %S", NoticeId.c_str(), State.BaseUrl.c_str());
-                    gp_clientConfig->RememberNotice(State.BaseUrl, NoticeId);
-                    game::string Error{};
-                    // Cache notice seen to disk
-                    if (!gp_clientConfig->TryWriteSeenNotice(GetLoadConfigPath(), GetConfigPath(), State.BaseUrl, Error))
-                    {
-                        MILAN_WARNW(ELOG_Matchmaking, L"could not save the shown notice to MilanHost.toml: %S", Error.c_str());
-                    }
+                    ShowServerNotice(State);
                 }
             });
+    }
+
+    // Runs on game thread when the multiplayer menu opens
+    void CheckServerNotice(MatchmakingState& S)
+    {
+        FetchServerNotice(S, true);
     }
 
     constexpr std::chrono::seconds k_galaxyRetry{ 60 };
@@ -3802,6 +3882,50 @@ GalaxyStats::Snapshot const* CMatchmaking::GalaxySnapshot() const
         return nullptr;
     }
     return &*mp_state->Galaxy.Data;
+}
+
+void CMatchmaking::RequestServerNotice()
+{
+    if (mp_state == nullptr)
+    {
+        return;
+    }
+    constexpr std::chrono::minutes k_noticeRefresh{ 5 };
+    NoticeState& N = mp_state->Notice;
+    N.UIWorld = CurrentWorld();
+    if (N.Matchmaker != mp_state->BaseUrl || Clock::now() >= N.Fetched + k_noticeRefresh)
+    {
+        FetchServerNotice(*mp_state, false);
+    }
+}
+
+std::wstring CMatchmaking::ServerNoticeText() const
+{
+    if (mp_state == nullptr || mp_state->Notice.Matchmaker != mp_state->BaseUrl)
+    {
+        return {};
+    }
+    return mp_state->Notice.Text;
+}
+
+void CMatchmaking::MarkServerNoticeRead()
+{
+    if (mp_state != nullptr && IsNoticeUnseen(*mp_state))
+    {
+        RememberNotice(*mp_state, L"patch notes screen showed");
+    }
+}
+
+void CMatchmaking::ReleaseServerNotice()
+{
+    if (mp_state == nullptr)
+    {
+        return;
+    }
+    mp_state->Notice.UIWorld = nullptr;
+    // Run on next tick so it executes outside the closing screen's script call
+    std::lock_guard Lock{ mp_state->Box->Mutex };
+    mp_state->Box->Completions.push_back([](MatchmakingState& S) { ShowServerNotice(S); });
 }
 
 void CMatchmaking::CancelQuickMatch()

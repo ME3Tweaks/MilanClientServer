@@ -9,6 +9,10 @@
 #include "Online/MatchmakingNet.hpp"
 #include "Online/MPProfile.hpp"
 #include "Shell/ClientConfig.hpp"
+#include "Version/SharedVersion.h"
+#include <objbase.h>
+#include <shellapi.h>
+#include <thread>
 
 
 namespace
@@ -371,6 +375,117 @@ namespace
             return false;
         return true;
     }
+
+    struct MilanPatchNotesBridge_OpenNotesURL_Parms final
+    {
+        FString sURL;
+    };
+
+    // Only a plain http(s) URL goes to the shell
+    bool IsWebUrl(std::wstring_view const Url)
+    {
+        constexpr std::size_t k_maxLength = 2048;
+        auto const HasScheme = [Url](std::wstring_view const Scheme)
+            {
+                return Url.size() > Scheme.size() && ::_wcsnicmp(Url.data(), Scheme.data(), Scheme.size()) == 0;
+            };
+        if (Url.size() > k_maxLength || !(HasScheme(L"https://") || HasScheme(L"http://")))
+        {
+            return false;
+}
+        for (wchar_t const C : Url)
+        {
+            if (C <= 0x20 || C == 0x7F || C == L'"')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Opens the URL in the system browser
+    bool OpenNotesUrl(std::wstring_view const Url)
+    {
+        if (!IsWebUrl(Url))
+        {
+            MILAN_WARNW(ELOG_General, L"patch notes URL refused: %.*s", static_cast<int>(Url.size()), Url.data());
+            return false;
+        }
+        MILAN_INFOW(ELOG_General, L"opening patch notes %.*s", static_cast<int>(Url.size()), Url.data());
+        std::thread{ [Target = std::wstring{ Url }]
+            {
+                HRESULT const Com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                auto const Code = reinterpret_cast<INT_PTR>(::ShellExecuteW(nullptr, L"open", Target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+                if (Code <= 32)
+                {
+                    MILAN_WARNW(ELOG_General, L"could not open the patch notes (ShellExecute %lld)", static_cast<long long>(Code));
+                }
+                if (SUCCEEDED(Com))
+                {
+                    ::CoUninitialize();
+                }
+            } }.detach();
+        return true;
+    }
+
+    // Hooks the patch notes method calls from unreal
+    bool HandlePatchNotesBridge(FFrame* const Stack, void* const Result)
+    {
+        static SFXName const k_class{ L"MilanPatchNotesBridge", 0 };
+        static SFXName const k_package{ L"SFXGameContent_Milan", 0 };
+        UStruct* const Node = Stack->Node;
+        if (Node->Outer == nullptr || !(Node->Outer->Name == k_class))
+        {
+            return false;
+        }
+        UPackage* const Package = Node->GetOutermost();
+        if (Package == nullptr || !(Package->Name == k_package))
+        {
+            return false;
+        }
+
+        static SFXName const k_requestServerNotice{ L"RequestServerNotice", 0 };
+        static SFXName const k_getServerNotice{ L"GetServerNotice", 0 };
+        static SFXName const k_markServerNoticeRead{ L"MarkServerNoticeRead", 0 };
+        static SFXName const k_releaseServerNotice{ L"ReleaseServerNotice", 0 };
+        static SFXName const k_openNotesURL{ L"OpenNotesURL", 0 };
+
+        SFXName const& Function = Node->Name;
+        if (Function == k_requestServerNotice)
+        {
+            COMPONENT(CMatchmaking).RequestServerNotice();
+        }
+        else if (Function == k_getServerNotice)
+        {
+            if (Result != nullptr)
+            {
+                std::wstring const Text = COMPONENT(CMatchmaking).ServerNoticeText();
+                *static_cast<FString*>(Result) = Text.empty() ? FString{} : FString{ Text.c_str() };
+            }
+        }
+        else if (Function == k_markServerNoticeRead)
+        {
+            COMPONENT(CMatchmaking).MarkServerNoticeRead();
+        }
+        else if (Function == k_releaseServerNotice)
+        {
+            COMPONENT(CMatchmaking).ReleaseServerNotice();
+        }
+        else if (Function == k_openNotesURL)
+        {
+            auto const& Params = *reinterpret_cast<MilanPatchNotesBridge_OpenNotesURL_Parms const*>(Stack->Locals);
+            bool const bOpened = OpenNotesUrl(std::wstring_view{ Params.sURL.Chars(), static_cast<std::size_t>(Params.sURL.Length()) });
+            if (Result != nullptr)
+            {
+                *static_cast<UBOOL*>(Result) = bOpened ? TRUE : FALSE;
+            }
+        }
+        else
+        {
+            return false;
+        }
+        return true;
+    }
 }
 
 
@@ -426,6 +541,10 @@ bool CState::On_UObject_ProcessInternal_Pre(UObject* const Context, FFrame* cons
 
     if (HandleNetConfigBridge(Stack, Result))
         return false;
+    if (HandlePatchNotesBridge(Stack, Result))
+    {
+        return false;
+    }
 
     if (Stack->Node->Name.ToString() == L"ConfirmExitLobby" ||
         Stack->Node->Name.ToString() == L"ConfirmExitPopupCallback" ||

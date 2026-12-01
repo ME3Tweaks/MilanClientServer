@@ -125,6 +125,15 @@ public:
     /** The current GAW data */
     GalaxyStats::Snapshot const* GalaxySnapshot() const;
 
+    /** Requests a new notice from the server */
+    void RequestServerNotice();
+    /** Gets the current cached server notice (if any) */
+    std::wstring ServerNoticeText() const;
+    /** Marks the current notice as read */
+    void MarkServerNoticeRead();
+    /** Releases a currently viewing notice so it doesn't show a second time */
+    void ReleaseServerNotice();
+
 private:
 
     void RegisterCommands();
