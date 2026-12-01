@@ -392,7 +392,7 @@ namespace
         if (Url.size() > k_maxLength || !(HasScheme(L"https://") || HasScheme(L"http://")))
         {
             return false;
-}
+        }
         for (wchar_t const C : Url)
         {
             if (C <= 0x20 || C == 0x7F || C == L'"')
@@ -524,6 +524,18 @@ bool CState::On_UObject_ProcessInternal_Pre(UObject* const Context, FFrame* cons
         if (Result != nullptr)
         {
             *static_cast<UBOOL*>(Result) = SaveLocalProfile() ? TRUE : FALSE;
+        }
+
+        return false;
+    }
+
+    // Native hook for getting milan host version
+    static FunctionNamedIntercept MilanHostVersion_GetVersion{};
+    if (MilanHostVersion_GetVersion.Applies(Stack->Node, L"SFXGameContent_MilanBase", L"MilanHostVersion", L"GetVersion"))
+    {
+        if (Result != nullptr)
+        {
+            *static_cast<int*>(Result) = ASI_VERSION;
         }
 
         return false;
