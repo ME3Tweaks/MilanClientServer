@@ -22,4 +22,7 @@ void OnGroupCompleted(USFXAccomplishmentManager* Manager, SFXName GroupName);
 /// Clears stale child completion counts for groups that are already reset (counter is 0).
 void RepairGroupCompletionCounts(USFXAccomplishmentManager* Manager);
 
+/// Rebuilds completion counts lost by pre-fix builds. Needs completion times loaded in order to work
+void NormalizeCompletionCounts(USFXAccomplishmentManager* Manager);
+
 }

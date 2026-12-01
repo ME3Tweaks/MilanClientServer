@@ -490,6 +490,8 @@ void MPProfile::Deserialize(IInputStream& Stream)
             MILAN_WARNW(ELOG_MultiProfile, L"invalid extended completion times in profile setting %d",
                         MP_PROFILE_EXTENDED_COMPLETION_FIRST_ID + Field);
     }
+    // Repair pre 11/13 builds completion counts
+    ChallengeStorage::NormalizeCompletionCounts(AccomplishmentManager);
     bProfileLoaded = true;
     SaveManager->RefreshMPData();
 }

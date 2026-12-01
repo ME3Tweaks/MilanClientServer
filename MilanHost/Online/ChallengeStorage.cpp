@@ -213,6 +213,109 @@ void ChallengeStorage::RepairGroupCompletionCounts(USFXAccomplishmentManager* co
     }
 }
 
+namespace
+{
+
+int FindProgressSlot(USFXAccomplishmentManager* const Manager, SFXName const ProgressName)
+{
+    for (FAccomplishmentProgress const& Progress : Manager->AccomplishmentProgressData)
+    {
+        if (Progress.Name == ProgressName)
+        {
+            return Progress.Index;
+        }
+    }
+
+    return -1;
+}
+
+bool IsRepeatableGroupRoot(USFXAccomplishmentManager* const Manager, SFXName const GroupName)
+{
+    for (FAccomplishment const& Group : Manager->AccomplishmentData)
+    {
+        if (Group.Name == GroupName && Group.Name == Group.ChallengeGroupName && Group.bRepeatableChallenge)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+}
+
+void ChallengeStorage::NormalizeCompletionCounts(USFXAccomplishmentManager* const Manager)
+{
+    if (Manager == nullptr)
+    {
+        return;
+    }
+
+    USFXAccomplishmentStorage* const Storage = Manager->AccomplishmentStorage;
+    if (Storage == nullptr) [[unlikely]]
+    {
+        return;
+    }
+
+    int const CompleteCount = static_cast<int>(Manager->AccomplishmentIsComplete.Count());
+    int const TimeCount = static_cast<int>(Manager->AccomplishmentCompletionTimes.Count());
+    int const ProgressCount = static_cast<int>(Storage->ProgressValues.Count());
+
+    int ChildrenFixed = 0;
+    int CompletedFixed = 0;
+
+    for (FAccomplishment const& Accomplishment : Manager->AccomplishmentData)
+    {
+        int const Index = Accomplishment.Index;
+        if (!Accomplishment.IsMultiplayerOnly || Index < 0 || Index >= CompleteCount)
+        {
+            continue;
+        }
+
+        // Repeatable group child
+        // Completed this cycle == own counter at goal
+        bool bHandled = false;
+        if (Accomplishment.bRepeatableChallenge &&
+            Accomplishment.Name != Accomplishment.ChallengeGroupName &&
+            IsRepeatableGroupRoot(Manager, Accomplishment.ChallengeGroupName))
+        {
+            for (FGrinderAccomplishment const& Grinder : Manager->GrinderAccomplishmentData)
+            {
+                if (Grinder.AccomplishmentName != Accomplishment.Name)
+                {
+                    continue;
+                }
+
+                int const ProgressSlot = FindProgressSlot(Manager, Grinder.AccomplishmentProgressName);
+                if (Grinder.Goal > 0 && ProgressSlot >= 0 && ProgressSlot < ProgressCount)
+                {
+                    int const Expected = Storage->ProgressValues(ProgressSlot) >= Grinder.Goal ? 1 : 0;
+                    if (Manager->AccomplishmentIsComplete(Index) != Expected)
+                    {
+                        Manager->AccomplishmentIsComplete(Index) = Expected;
+                        ++ChildrenFixed;
+                    }
+                    bHandled = true;
+                }
+                break;
+            }
+        }
+
+        // Anything else with a completion time has completed at least once
+        if (!bHandled && Manager->AccomplishmentIsComplete(Index) == 0 && Index < TimeCount && Manager->AccomplishmentCompletionTimes(Index) != 0)
+        {
+            Manager->AccomplishmentIsComplete(Index) = 1;
+            ++CompletedFixed;
+        }
+    }
+
+    if (ChildrenFixed > 0 || CompletedFixed > 0)
+    {
+        MILAN_INFOW(ELOG_MultiProfile, L"challenge repair: normalized %d group child count(s), restored %d completion(s) from completion times",
+            ChildrenFixed, CompletedFixed);
+    }
+}
+
 void ChallengeStorage::OnGrinderProgressUpdated
 (
     USFXAccomplishmentManager* const    Manager,
