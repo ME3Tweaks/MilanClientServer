@@ -24,6 +24,7 @@
 #include "Engine/ExtObject.hpp"
 #include "Engine/Hooks.hpp"
 #include "Engine/Intercept.hpp"
+#include "Engine/LevelVisibilityResend.hpp"
 #include "Engine/LinkerPatcher.hpp"
 #include "Engine/LoadGate.hpp"
 #include "Engine/ConsolePipe.hpp"
@@ -322,6 +323,7 @@ void UGameEngine_Tick_hook(UGameEngine* const Context, float const Delta)
     (*UGameEngine_Tick_orig)(Context, Delta);
     UpdateWindowTitle();
     COMPONENT(CMatchmaking).On_GameEngineTick(Delta);
+    LevelVisibilityResend::Tick();
 #ifndef _FINAL_RELEASE
     COMPONENT(CDesync).On_GameEngineTick(Delta);
     ConsolePipe::Pump();
@@ -522,6 +524,11 @@ void UObject_ProcessEvent_hook(UObject* const Context, UFunction* const Function
         s_sfxOnlineInitialized = true;
 
         MILAN_INFOW(ELOG_EngineHooks, L"Installed SFXOnlineFoundation hijacks in %3.2f ms", HijackTimer.GetMilliseconds());
+    }
+
+    if (LevelVisibilityResend::OnProcessEvent(Context, Function, Parms))
+    {
+        return;
     }
 
 #ifndef _FINAL_RELEASE

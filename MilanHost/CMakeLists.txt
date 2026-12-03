@@ -68,6 +68,8 @@ set (PROJ_SOURCES
   ${PROJ_FOLDER}/Engine/InputPromptFix.cpp
   ${PROJ_FOLDER}/Engine/InputPromptFix.hpp
   ${PROJ_FOLDER}/Engine/InputPromptPolicy.hpp
+  ${PROJ_FOLDER}/Engine/LevelVisibilityResend.cpp
+  ${PROJ_FOLDER}/Engine/LevelVisibilityResend.hpp
   ${PROJ_FOLDER}/Engine/PcBindingPolicy.hpp
   ${PROJ_FOLDER}/Engine/Intercept.cpp
   ${PROJ_FOLDER}/Engine/Intercept.hpp
