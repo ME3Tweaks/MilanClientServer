@@ -221,7 +221,16 @@ namespace TeamBetrayal
 
             // Find damage type and TakeDamage virtual function on the pawn
             static SFXName const k_takeDamage{ L"TakeDamage", 0 };
-            UClass* const DamageType = UObject::FindObject<UClass>(L"Class SFXGameMPContent.SFXDamageType_TeamBetrayal");
+            UClass* DamageType = UObject::FindObject<UClass>(L"Class SFXGameMPContent.SFXDamageType_TeamBetrayal");
+            if (DamageType == nullptr)
+            {
+                // Fall back to other killing damage type
+                DamageType = UObject::FindObject<UClass>(L"Class SFXGame.SFXDamageType_Suicide");
+                if (DamageType != nullptr)
+                {
+                    MILAN_WARNW(ELOG_EngineHooks, L"team betrayal: used fallback damage type");
+                }
+            }
             UFunction* const TakeDamage = FindVirtualFunction(Pawn, k_takeDamage);
             if (DamageType == nullptr || TakeDamage == nullptr)
             {
