@@ -76,7 +76,19 @@ try
     Check(ModVersion::Resolve(executable, {}).Version.size() == 64, "64-character version rejected");
     Check(ModVersion::Resolve(fs::path{ "relative.exe" }, {}).Version.empty(), "relative executable path accepted");
     Check(ModVersion::Resolve(fs::path{}, {}).Version.empty(), "missing executable path accepted");
-    std::cout << "Mod version tests passed (installed path, metadata parsing, bounds, fresh reads, and override precedence).\n";
+    Check(ModVersion::IsNewerThan("1.0.37", "1.0.36"), "patch bump not newer");
+    Check(ModVersion::IsNewerThan("1.1", "1.0.36") && ModVersion::IsNewerThan("2.0.0", "1.0.36"), "minor/major bump not newer");
+    Check(ModVersion::IsNewerThan("1.0.100", "1.0.36"), "numeric parts compared as text");
+    Check(ModVersion::IsNewerThan("1.0.36.1", "1.0.36") && ModVersion::IsNewerThan("1.0.37-beta", "1.0.36"), "extra part or suffix not newer");
+    Check(!ModVersion::IsNewerThan("1.0.36", "1.0.36") && !ModVersion::IsNewerThan("1.0.36.0", "1.0.36"), "equal version newer");
+    Check(!ModVersion::IsNewerThan("1.0.35", "1.0.36") && !ModVersion::IsNewerThan("1.0.4", "1.0.36"), "older version newer");
+    Check(!ModVersion::IsNewerThan("", "1.0.36") && !ModVersion::IsNewerThan("project-milan-9.9.9", "1.0.36"), "unparsable version newer");
+    Check(ModVersion::IsNewerThan("99999999999.0", "1.0.36"), "oversized part rejected");
+    Check(ModVersion::IsSameVersion("1.0.36", "1.0.36") && ModVersion::IsSameVersion("1.0.36.0", "1.0.36"), "equal versions not same");
+    Check(!ModVersion::IsSameVersion("1.0.37", "1.0.36") && !ModVersion::IsSameVersion("1.0.35", "1.0.36"), "different versions same");
+    Check(!ModVersion::IsSameVersion("", "1.0.36") && !ModVersion::IsSameVersion("1.0.36", ""), "unparsable version same");
+    Check(ModVersion::Compare("1.0.35", "1.0.36") == -1 && ModVersion::Compare("1.0.36", "1.0.36") == 0 && !ModVersion::Compare("x", "1.0.36"), "wrong ordering");
+    std::cout << "Mod version tests passed (installed path, metadata parsing, bounds, fresh reads, override precedence, and version ordering).\n";
 }
 catch (std::exception const& error)
 {

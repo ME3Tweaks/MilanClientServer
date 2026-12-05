@@ -4,9 +4,14 @@
 #include <cwchar>
 
 #include "Base/IOUtils.hpp"
+#include "Components/CMatchmaking.hpp"
 #include "Online/ChallengeStorage.hpp"
+#include "Online/ModVersion.hpp"
 #include "Online/MPProfile.hpp"
 #include "Online/PlayerNamePolicy.hpp"
+
+// Mod builds up to this version have no script-side name sanitization to match.
+static constexpr std::string_view k_lastVersionWithoutNameSanitization = "1.0.36";
 
 // The game has no profile field for the player name, so it is cached here between load and save.
 static FString& CachedPlayerName()
@@ -305,9 +310,23 @@ void MPProfile::SetPlayerName(FString const& Name)
     bPlayerNameLoaded = true;
 }
 
+bool MPProfile::UsesNameSanitization()
+{
+    std::string const& Version = COMPONENT(CMatchmaking).DisplayVersion();
+    bool const bSanitize = ModVersion::IsNewerThan(Version, k_lastVersionWithoutNameSanitization);
+    static bool bLogged = false;
+    if (!bLogged)
+    {
+        bLogged = true;
+        MILAN_INFOW(ELOG_MultiProfile, L"player name sanitization %s for mod version %S (need > %S)",
+            bSanitize ? L"enabled" : L"disabled", Version.empty() ? "unknown" : Version.c_str(), k_lastVersionWithoutNameSanitization.data());
+    }
+    return bSanitize;
+}
+
 FString MPProfile::SanitizePlayerName(std::wstring_view const Name)
 {
-    std::wstring const Clean = PlayerNames::Policy::SanitizePlayerName(Name);
+    std::wstring const Clean = UsesNameSanitization() ? PlayerNames::Policy::SanitizePlayerName(Name) : std::wstring{ Name };
     FString Out{};
     // FString::Append asserts on an empty range
     if (!Clean.empty())

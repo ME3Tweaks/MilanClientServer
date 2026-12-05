@@ -1,8 +1,25 @@
 #include "Online/ChallengeStorage.hpp"
 #include "Base/Logger.hpp"
+#include "Components/CMatchmaking.hpp"
+#include "Online/ModVersion.hpp"
 
 namespace
 {
+
+// Mod builds up to this version predate the challenge fixes, so their saves are left as the game wrote them.
+constexpr std::string_view k_lastVersionWithoutChallengeFixes = "1.0.36";
+
+bool AreChallengeFixesEnabled()
+{
+    static bool const bEnabled = []
+    {
+        std::string const& Version = COMPONENT(CMatchmaking).DisplayVersion();
+        bool const bNewer = ModVersion::IsNewerThan(Version, k_lastVersionWithoutChallengeFixes);
+        MILAN_INFOW(ELOG_MultiProfile, L"challenge fixes %s for mod version %S (need > %S)", bNewer ? L"enabled" : L"disabled", Version.empty() ? "unknown" : Version.c_str(), k_lastVersionWithoutChallengeFixes.data());
+        return bNewer;
+    }();
+    return bEnabled;
+}
 
 struct ExpectedSizes
 {
@@ -149,6 +166,11 @@ void ResetGroupChildren(USFXAccomplishmentManager* const Manager, SFXName const 
 
 void ChallengeStorage::OnGroupCompleted(USFXAccomplishmentManager* const Manager, SFXName const GroupName)
 {
+    if (!AreChallengeFixesEnabled())
+    {
+        return;
+    }
+
     if (Manager != nullptr)
     {
         for (FAccomplishment const& Group : Manager->AccomplishmentData)
@@ -164,6 +186,11 @@ void ChallengeStorage::OnGroupCompleted(USFXAccomplishmentManager* const Manager
 
 void ChallengeStorage::RepairGroupCompletionCounts(USFXAccomplishmentManager* const Manager)
 {
+    if (!AreChallengeFixesEnabled())
+    {
+        return;
+    }
+
     if (Manager != nullptr)
     {
         USFXAccomplishmentStorage* const Storage = Manager->AccomplishmentStorage;
@@ -246,6 +273,11 @@ bool IsRepeatableGroupRoot(USFXAccomplishmentManager* const Manager, SFXName con
 
 void ChallengeStorage::NormalizeCompletionCounts(USFXAccomplishmentManager* const Manager)
 {
+    if (!AreChallengeFixesEnabled())
+    {
+        return;
+    }
+
     if (Manager == nullptr)
     {
         return;
@@ -324,6 +356,11 @@ void ChallengeStorage::OnGrinderProgressUpdated
     bool const                          bProgressUsed
 )
 {
+    if (!AreChallengeFixesEnabled())
+    {
+        return;
+    }
+
     if (Manager != nullptr && bProgressUsed)
     {
         if (USFXAccomplishmentStorage* const Storage = Manager->AccomplishmentStorage; Storage != nullptr)

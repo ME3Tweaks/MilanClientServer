@@ -217,6 +217,8 @@ public:
     static void SetPlayerName(FString const& Name);
     // Applies PlayerNames::Policy::SanitizePlayerName. Empty if nothing usable is left
     static FString SanitizePlayerName(std::wstring_view Name);
+    // False for mod 1.0.36 and older, whose script does not sanitize names, so they are kept as typed
+    static bool UsesNameSanitization();
 
     static bool IsProfileLoaded();
     static void MarkProfileLoaded();

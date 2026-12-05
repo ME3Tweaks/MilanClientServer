@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Online/PeerSecurity.hpp"
 
@@ -49,6 +52,67 @@ namespace ModVersion
             line.pop_back();
         }
         return true;
+    }
+
+    // Leading dotted numbers of a version ("1.0.37-beta" -> 1,0,37); empty if it does not start with a digit.
+    inline std::vector<std::uint32_t> NumericParts(std::string_view version)
+    {
+        std::vector<std::uint32_t> parts{};
+        std::size_t i = 0;
+        while (i < version.size() && version[i] >= '0' && version[i] <= '9')
+        {
+            std::uint64_t value = 0;
+            while (i < version.size() && version[i] >= '0' && version[i] <= '9')
+            {
+                value = (std::min<std::uint64_t>)(value * 10 + static_cast<std::uint64_t>(version[i] - '0'), UINT32_MAX);
+                ++i;
+            }
+            parts.push_back(static_cast<std::uint32_t>(value));
+            if (i + 1 < version.size() && version[i] == '.')
+            {
+                ++i;
+            }
+            else
+            {
+                break;
+            }
+        }
+        return parts;
+    }
+
+    // Numeric ordering of two versions; missing parts count as 0, and it is empty if either does not start with a digit.
+    inline std::optional<int> Compare(std::string_view version, std::string_view baseline)
+    {
+        auto const lhs = NumericParts(version);
+        auto const rhs = NumericParts(baseline);
+        if (lhs.empty() || rhs.empty())
+        {
+            return std::nullopt;
+        }
+        std::size_t const count = (std::max)(lhs.size(), rhs.size());
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            std::uint32_t const a = i < lhs.size() ? lhs[i] : 0;
+            std::uint32_t const b = i < rhs.size() ? rhs[i] : 0;
+            if (a != b)
+            {
+                return a > b ? 1 : -1;
+            }
+        }
+        return 0;
+    }
+
+    // Unparsable versions are never newer or equal.
+    inline bool IsNewerThan(std::string_view version, std::string_view baseline)
+    {
+        std::optional<int> const order = Compare(version, baseline);
+        return order && *order > 0;
+    }
+
+    inline bool IsSameVersion(std::string_view version, std::string_view baseline)
+    {
+        std::optional<int> const order = Compare(version, baseline);
+        return order && *order == 0;
     }
 
     // Resolves the mod version by reading its _metacmm.txt

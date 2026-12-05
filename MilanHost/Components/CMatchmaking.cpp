@@ -53,6 +53,8 @@ namespace
     constexpr std::ptrdiff_t k_socketWinHandleOffset = 0x1C;
 
     constexpr int k_protocolVersion = 2;
+    // Backcompat - don't send expanded lobby flag on 1.0.36
+    constexpr std::string_view k_versionWithoutExpandedLobbyFlag = "1.0.36";
     constexpr int k_requestTimeoutMs = 10'000;
     constexpr int k_longPollTimeoutMs = 35'000;
     constexpr auto k_discoveryRetry = std::chrono::seconds(1);
@@ -1681,7 +1683,7 @@ namespace
     }
 
     void StartSearch(MatchmakingState& S, int const MapId, int const EnemyModeId, int const DifficultyId,
-        bool const ExpandedLobbies, std::function<void(QuickMatchOutcome)> Done)
+        std::optional<bool> const ExpandedLobbies, std::function<void(QuickMatchOutcome)> Done)
     {
         // An empty URL is matchmaking turned off (Multiplayer Settings or mm.server off); an unknown mod version disables it too.
         if (S.BaseUrl.empty() || S.ModVersion.empty())
@@ -1711,7 +1713,7 @@ namespace
         }
 
         MILAN_INFOW(ELOG_Matchmaking, L"quick match search: map %d, enemy %d, difficulty %d, expanded lobbies %s, skipping %zu unreachable lobbies",
-            MapId, EnemyModeId, DifficultyId, ExpandedLobbies ? L"included" : L"excluded", Excluded.size());
+            MapId, EnemyModeId, DifficultyId, !ExpandedLobbies ? L"server default" : *ExpandedLobbies ? L"included" : L"excluded", Excluded.size());
         FetchInfo(S, [MapId, EnemyModeId, DifficultyId, ExpandedLobbies, Excluded = std::move(Excluded)](MatchmakingState& State) {
                 json Request{
                     { "gameVersion", State.ModVersion },
@@ -1719,8 +1721,11 @@ namespace
                     { "enemyModeId", EnemyModeId },
                     { "difficultyId", DifficultyId },
                     { "widen", true }, // Todo: When client has matchmaking setting smenu
-                    { "expandedLobbies", ExpandedLobbies },
                 };
+                if (ExpandedLobbies) {
+                    // Omitted only for 1.0.36
+                    Request["expandedLobbies"] = *ExpandedLobbies;
+                }
                 if (!Excluded.empty()) {
                     // Do not match against these lobbies
                     Request["excludeLobbyIds"] = Excluded;
@@ -3855,7 +3860,9 @@ bool CMatchmaking::StartQuickMatch(int const MapId, int const EnemyModeId, int c
     if (mp_state == nullptr || !Done)
         return false;
     Leave(*mp_state);
-    StartSearch(*mp_state, MapId, EnemyModeId, DifficultyId, m_quickMatchExpandedLobbies, std::move(Done));
+    // 1.0.36 shipped before the expanded lobby flag
+    bool const bSendExpanded = !ModVersion::IsSameVersion(m_displayVersion, k_versionWithoutExpandedLobbyFlag);
+    StartSearch(*mp_state, MapId, EnemyModeId, DifficultyId, bSendExpanded ? std::optional<bool>{ m_quickMatchExpandedLobbies } : std::nullopt, std::move(Done));
     return true;
 }
 

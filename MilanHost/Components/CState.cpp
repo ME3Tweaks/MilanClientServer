@@ -156,7 +156,8 @@ namespace
         }
 
         // Same rules every client applies to replicated names
-        FString const Name = MPProfile::SanitizePlayerName(Params.PlayerName);
+        std::wstring_view const Typed{ Params.PlayerName.Chars(), static_cast<std::size_t>(Params.PlayerName.Length()) };
+        FString const Name = MPProfile::SanitizePlayerName(MPProfile::UsesNameSanitization() ? Typed : TrimSpaces(Typed));
         if (Name.Empty())
         {
             return NETCONFIG_APPLY_INVALID_NAME;
