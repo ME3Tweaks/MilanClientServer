@@ -1011,8 +1011,7 @@ namespace
         }
     }
 
-    bool SendDatagram(FSocket* const Socket, std::span<std::uint8_t const> const Data,
-        std::uint32_t const Address, std::uint16_t const Port)
+    bool SendDatagram(FSocket* const Socket, std::span<std::uint8_t const> const Data, std::uint32_t const Address, std::uint16_t const Port)
     {
         if (Socket == nullptr || FSocketWin_SendTo_orig == nullptr)
             return false;
@@ -1021,6 +1020,7 @@ namespace
         return (*FSocketWin_SendTo_orig)(Socket, const_cast<BYTE*>(Data.data()), static_cast<INT>(Data.size()), &Sent, &Destination) != 0
             && Sent == static_cast<INT>(Data.size());
     }
+}
 
 
 // ! Session flows.
@@ -2709,7 +2709,7 @@ namespace
         }
         Leave(S);
 
-        struct { BYTE Result; BYTE Padding[15]; } Parms{ k_retryQuickMatch, {} };
+        struct { BYTE Result; BYTE Padding[15]; } Parms{ k_retryQuickMatch,{} };
         Game->ProcessEvent(Retry, &Parms);
     }
 
@@ -3555,7 +3555,8 @@ bool CMatchmaking::Initialize(::LESDK::Initializer& Context)
             MILAN_INFOW(ELOG_Matchmaking, L"mod version %S from %s", mp_state->ModVersion.c_str(), version.From == ModVersion::Source::CommandLine ? L"-mmversion" : L"[milan.game] version");
         }
     }
-    else {
+    else
+    {
         MILAN_WARNW(ELOG_Matchmaking, L"mod version is unknown: %S (metadata: %s). Matchmaking is disabled: check the installed _metacmm.txt", version.Error.data(), version.MetadataPath.empty() ? L"explicit override or executable path unavailable" : version.MetadataPath.c_str());
     }
 
@@ -3583,16 +3584,15 @@ bool CMatchmaking::Initialize(::LESDK::Initializer& Context)
     // Per process, so each of several running instances can be addressed.
     std::string PipeError{};
     mp_state->PipeName = L"MilanHost." + std::to_wstring(::GetCurrentProcessId());
-    mp_state->Pipe = MatchmakingNet::StartControlPipe(mp_state->PipeName,
-        [Box = mp_state->Box](std::string const& Request) { return HandleControlRequest(Box, Request); }, PipeError);
-    if (mp_state->Pipe == nullptr)
+    mp_state->Pipe = MatchmakingNet::StartControlPipe(mp_state->PipeName, [Box = mp_state->Box](std::string const& Request) { return HandleControlRequest(Box, Request); }, PipeError);
+    if (mp_state->Pipe == nullptr) {
         MILAN_WARNW(ELOG_Matchmaking, L"control pipe unavailable: %S", PipeError.c_str());
+    }
 
     RegisterLobbyService(Context, mp_state->Box);
     RegisterCommands();
 
-    MILAN_DEBUGW(ELOG_Startup, L"component '%s' initialized (matchmaker %S, control pipe %s)", k_typeName,
-        mp_state->BaseUrl.empty() ? "disabled" : mp_state->BaseUrl.c_str(), mp_state->Pipe ? mp_state->PipeName.c_str() : L"none");
+    MILAN_DEBUGW(ELOG_Startup, L"component '%s' initialized (matchmaker %S, control pipe %s)", k_typeName, mp_state->BaseUrl.empty() ? "disabled" : mp_state->BaseUrl.c_str(), mp_state->Pipe ? mp_state->PipeName.c_str() : L"none");
     return true;
 }
 
