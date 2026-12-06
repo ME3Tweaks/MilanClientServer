@@ -68,6 +68,7 @@ public static class Failures
 
     public static readonly Failure LobbyFull = new(409, "lobby_full", "The lobby has no free slots.");
     public static readonly Failure LobbyNotJoinable = new(409, "lobby_not_joinable", "The lobby is not accepting joins.");
+    public static readonly Failure Kicked = new(403, "kicked", "You were removed from this lobby. Try again later.");
     public static readonly Failure VersionMismatch =
         new(409, "version_mismatch", "The lobby is running a different game version.");
     public static readonly Failure VersionBlocked =

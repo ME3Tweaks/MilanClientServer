@@ -29,6 +29,14 @@ public sealed class MilanServerOptions
     public int PartySizeWidenSeconds { get; set; } = 15;
     // Lobbies with more slots than this never get quick-match joiners, only invites. 0 means no limit.
     public int MaxSearchLobbySize { get; set; } = 8;
+    /// <summary>
+    /// How long a kicked player stays kicked
+    /// </summary>
+    public int KickBlockSeconds { get; set; } = 600;
+    /// <summary>
+    /// Time for how long a person leaving won't rematch into same lobby
+    /// </summary>
+    public int LeaveBlockSeconds { get; set; } = 120;
     public int SearchPollMilliseconds { get; set; } = 2000;
 
     // Host migration. When a member reports its host lost, the host has this long to show
@@ -295,6 +303,11 @@ public sealed class MilanServerOptionsValidator : IValidateOptions<MilanServerOp
         if (options.MaxSearchLobbySize < 0 || options.MaxSearchLobbySize > options.MaxPlayersCeiling)
         {
             errors.Add("MaxSearchLobbySize must be between 0 and MaxPlayersCeiling.");
+        }
+
+        if (options.KickBlockSeconds is < 0 or > 86_400 || options.LeaveBlockSeconds is < 0 or > 86_400)
+        {
+            errors.Add("KickBlockSeconds and LeaveBlockSeconds must be between 0 and 86400.");
         }
 
         if (options.SearchPollMilliseconds < 100)

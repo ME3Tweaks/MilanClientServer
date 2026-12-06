@@ -23,6 +23,13 @@ public sealed class MatchmakingStore
     /// </summary>
     static readonly TimeSpan AbandonedWindow = TimeSpan.FromSeconds(120);
 
+    const int MinInstallLength = 32;
+    const int MaxInstallLength = 128;
+    const int MaxTrackedInstalls = 100_000;
+    static readonly TimeSpan InstallMemory = TimeSpan.FromDays(14);
+    static readonly TimeSpan InstallSweepInterval = TimeSpan.FromHours(1);
+    static readonly TimeSpan KickReportGrace = TimeSpan.FromSeconds(60);
+
     readonly Lock _lock = new();
     readonly MilanServerOptions _options;
     readonly ServerNotice? _notice;
@@ -48,6 +55,10 @@ public sealed class MatchmakingStore
     /// </summary>
     readonly Dictionary<string, JoinerRecord> _joiners = new(StringComparer.Ordinal);
     readonly Dictionary<string, Dictionary<string, DateTimeOffset>> _hostFailures = new(StringComparer.Ordinal);
+
+    // Install key -> when this server first and last saw it. Kept across a restart in Milan:StateFile.
+    readonly Dictionary<string, InstallRecord> _installs = new(StringComparer.Ordinal);
+    DateTimeOffset _nextInstallSweep;
 
     // Statistics (GetStats): presence reports, the cached snapshot, and counters since the start.
     readonly Dictionary<string, PresenceRecord> _presence = new(StringComparer.Ordinal);
@@ -83,7 +94,7 @@ public sealed class MatchmakingStore
 
     #region Hosts
 
-    public Outcome<CreateLobbyResponse> CreateLobby(CreateLobbyRequest request, IPAddress? source)
+    public Outcome<CreateLobbyResponse> CreateLobby(CreateLobbyRequest request, IPAddress? source, string? install = null)
     {
         if (ValidateGameVersion(request.GameVersion) is { } versionFailure)
         {
@@ -126,6 +137,7 @@ public sealed class MatchmakingStore
                 return Failures.AddressLimit;
             }
 
+            RequesterLocked(sourceKey, install, now);
             lobby = new Lobby
             {
                 Id = NewUniqueId(_lobbies),
@@ -133,6 +145,7 @@ public sealed class MatchmakingStore
                 HostKeyHash = Secrets.Hash(hostKey),
                 GameVersion = request.GameVersion,
                 SourceKey = sourceKey,
+                HostInstall = install,
                 InviteCode = NewUniqueInviteCode(),
                 State = state,
                 WaitingSince = now,
@@ -253,6 +266,8 @@ public sealed class MatchmakingStore
 
             if (PossibleReporters(lobby) > 0)
             {
+                // Notify player is leaving
+                RecordDepartureLocked(lobby, new Departure { MemberId = null, Install = lobby.HostInstall, SourceKey = lobby.SourceKey, At = now });
                 if (lobby.Migration is null)
                 {
                     StartCheckLocked(lobby, now);
@@ -291,7 +306,7 @@ public sealed class MatchmakingStore
 
     #region Quick match
 
-    public Outcome<CreateSearchResponse> CreateSearch(SearchRequest request, IPAddress? source)
+    public Outcome<CreateSearchResponse> CreateSearch(SearchRequest request, IPAddress? source, string? install = null)
     {
         if (ValidateGameVersion(request.GameVersion) is { } versionFailure)
         {
@@ -344,6 +359,7 @@ public sealed class MatchmakingStore
                 KeyHash = Secrets.Hash(searchKey),
                 Request = request,
                 Excluded = request.ExcludeLobbyIds?.ToHashSet(StringComparer.Ordinal) ?? [],
+                Player = RequesterLocked(sourceKey, install, now),
                 SourceKey = sourceKey,
                 PublicAddress = NetworkAddresses.PublicIPv4(source),
                 CreatedAt = now,
@@ -507,6 +523,7 @@ public sealed class MatchmakingStore
         {
             Lobby = best,
             SourceKey = search.SourceKey,
+            Install = search.Player.Install,
             JoinerPublicAddress = search.PublicAddress,
         }, now, out Reservation record);
         search.Reservation = record;
@@ -528,7 +545,8 @@ public sealed class MatchmakingStore
     // Whether this player could ever be matched to the lobby, before the map and enemy
     // filters that widen. Private lobbies never appear in search, extraction is
     // invite-only, difficulty never widens, a lobby changing hosts waits for its own,
-    // and expanded lobbies need the player's consent.
+    // expanded lobbies need the player's consent, and a lobby the player just left or was
+    // kicked from is left out.
     bool IsOpenTo(Lobby lobby, Search search, DateTimeOffset now)
     {
         LobbySnapshot state = lobby.State;
@@ -543,8 +561,50 @@ public sealed class MatchmakingStore
             && (request.DifficultyId == GameSettingIds.AnyDifficulty || state.DifficultyId == request.DifficultyId)
             && lobby.GameVersion == request.GameVersion
             && !search.Excluded.Contains(lobby.Id)
-            && Occupancy(lobby, now) < state.MaxPlayers;
+            && Occupancy(lobby, now) < state.MaxPlayers
+            && !HasLeftRecently(lobby, search.Player, now);
     }
+
+    /// <summary>
+    /// Returns true if the player has recently left the given lobby
+    /// </summary>
+    /// <param name="lobby"></param>
+    /// <param name="player"></param>
+    /// <param name="now"></param>
+    /// <returns></returns>
+    bool HasLeftRecently(Lobby lobby, Requester player, DateTimeOffset now)
+    {
+        foreach (Departure departure in lobby.Departures)
+        {
+            int seconds = departure.Kicked ? Math.Max(_options.KickBlockSeconds, _options.LeaveBlockSeconds) : _options.LeaveBlockSeconds;
+            if (now - departure.At < TimeSpan.FromSeconds(seconds) && IsSamePlayer(departure, player))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true if the given player was kicked recently from the given lobby
+    /// </summary>
+    /// <param name="lobby"></param>
+    /// <param name="player"></param>
+    /// <param name="now"></param>
+    /// <returns></returns>
+    bool WasKickedRecently(Lobby lobby, Requester player, DateTimeOffset now)
+    {
+        TimeSpan block = TimeSpan.FromSeconds(_options.KickBlockSeconds);
+        return lobby.Departures.Any(d => d.Kicked && now - d.At < block && IsSamePlayer(d, player));
+    }
+
+    /// <summary>
+    /// Determines if the departing player record is the same one
+    /// </summary>
+    /// <param name="departure"></param>
+    /// <param name="player"></param>
+    /// <returns></returns>
+    static bool IsSamePlayer(Departure departure, Requester player) => (departure.Install is not null && departure.Install == player.Install) || (departure.SourceKey == player.SourceKey && (player.Install is null || player.InstallFirstSeen >= departure.At));
 
     bool IsSearchCandidate(Lobby lobby, Search search, SearchStage stage, DateTimeOffset now)
     {
@@ -634,7 +694,7 @@ public sealed class MatchmakingStore
 
     #region Invites and reservations
 
-    public Outcome<JoinReservation> RedeemInvite(RedeemInviteRequest request, IPAddress? source)
+    public Outcome<JoinReservation> RedeemInvite(RedeemInviteRequest request, IPAddress? source, string? install = null)
     {
         if (ValidateGameVersion(request.GameVersion) is { } versionFailure)
         {
@@ -667,6 +727,13 @@ public sealed class MatchmakingStore
             {
                 return Failures.VersionMismatch;
             }
+
+            Requester player = RequesterLocked(sourceKey, install, now);
+            if (WasKickedRecently(lobby, player, now))
+            {
+                _logger.LogInformation("Invite for lobby {LobbyId} refused - the player was kicked from it recently", lobby.Id);
+                return Failures.Kicked;
+            }
             // Invites work for private lobbies and during extraction, but not while the
             // lobby is changing hosts.
             if (!state.Joinable || state.Phase == MatchPhase.Complete || lobby.Migration is not null)
@@ -688,6 +755,7 @@ public sealed class MatchmakingStore
             {
                 Lobby = lobby,
                 SourceKey = sourceKey,
+                Install = install,
                 JoinerPublicAddress = NetworkAddresses.PublicIPv4(source),
             }, now, out _);
             _invitesRedeemed++;
@@ -1017,9 +1085,66 @@ public sealed class MatchmakingStore
                 return null;
             }
 
+            RecordDepartureLocked(member.Lobby, Departure.Of(member, now));
             RemoveMemberLocked(member);
             // A migration waiting for this member's report can go ahead without it.
             AdvanceMigrationLocked(member.Lobby, now);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Lobby is reporting a player has been kicked
+    /// </summary>
+    /// <param name="lobbyId"></param>
+    /// <param name="hostKey"></param>
+    /// <param name="request"></param>
+    /// <returns></returns>
+    public Failure? ReportKick(string lobbyId, string? hostKey, KickRequest request)
+    {
+        if (request.MemberId is { } requested && !Secrets.IsId(requested))
+        {
+            return Failures.Invalid("MemberId must be a reservation ID, or null when the host itself was kicked");
+        }
+
+        DateTimeOffset now = _time.GetUtcNow();
+        lock (_lock)
+        {
+            // A kicked host stops answering right after this report - it won't respond to host migration check
+            if (!TryGetHostLobby(lobbyId, hostKey, now, arrived: request.MemberId is not null, out Lobby? lobby, out Failure failure))
+            {
+                return failure;
+            }
+
+            if (request.MemberId is not { } memberId)
+            {
+                RecordDepartureLocked(lobby, new Departure { MemberId = null, Install = lobby.HostInstall, SourceKey = lobby.SourceKey, At = now, Kicked = true });
+                _logger.LogInformation("Lobby {LobbyId}: the host was kicked, it cannot rejoin for {Seconds}s", lobby.Id, _options.KickBlockSeconds);
+                return null;
+            }
+
+            if (_members.TryGetValue(memberId, out Member? member) && member.Lobby == lobby)
+            {
+                RecordDepartureLocked(lobby, Departure.Of(member, now, kicked: true));
+                RemoveMemberLocked(member);
+                AdvanceMigrationLocked(lobby, now);
+            }
+            else if (_reservations.TryGetValue(memberId, out Reservation? reservation) && reservation.Lobby == lobby)
+            {
+                RecordDepartureLocked(lobby, new Departure { MemberId = reservation.Id, Install = reservation.Install, SourceKey = reservation.SourceKey, At = now, Kicked = true });
+                RemoveReservationLocked(reservation);
+            }
+            else if (lobby.Departures.Find(d => d.MemberId == memberId) is { } departed)
+            {
+                departed.Kicked = true;
+                departed.At = now;
+            }
+            else
+            {
+                return Failures.MemberNotFound;
+            }
+
+            _logger.LogInformation("Lobby {LobbyId}: the host kicked member {MemberId}, it cannot rejoin for {Seconds}s", lobby.Id, memberId, _options.KickBlockSeconds);
             return null;
         }
     }
@@ -1074,6 +1199,7 @@ public sealed class MatchmakingStore
         foreach (Member member in lobby.Members.Concat(lobby.SettledMembers.Where(m => m.Outcome == MigrationState.HostAlive))
             .Where(m => !roster.Contains(m.Id)).ToList())
         {
+            RecordDepartureLocked(lobby, Departure.Of(member, now));
             RemoveMemberLocked(member);
         }
 
@@ -1105,6 +1231,7 @@ public sealed class MatchmakingStore
             KeyHash = reservation.JoinKeyHash,
             Lobby = lobby,
             SourceKey = reservation.SourceKey,
+            Install = reservation.Install,
             PublicAddress = reservation.ObservedEndpoint?.Address ?? reservation.PublicAddress,
             JoinedAt = reservation.JoinedAt ?? _time.GetUtcNow(),
         };
@@ -1244,6 +1371,7 @@ public sealed class MatchmakingStore
         string hostKey = Secrets.NewKey();
         lobby.HostKeyHash = Secrets.Hash(hostKey);
         lobby.SourceKey = newHost.SourceKey;
+        lobby.HostInstall = newHost.Install;
         lobby.PublicAddress = newHost.PublicAddress;
         lobby.ObservedEndpoint = null;
         _udpTickets.Remove(lobby.UdpTicketId);
@@ -1278,6 +1406,7 @@ public sealed class MatchmakingStore
             {
                 Lobby = lobby,
                 SourceKey = joiner.SourceKey,
+                Install = joiner.Install,
                 JoinerPublicAddress = joiner.PublicAddress,
                 LifetimeSeconds = _options.MigrationJoinSeconds,
                 Migration = true,
@@ -1397,6 +1526,7 @@ public sealed class MatchmakingStore
     {
         public required Lobby Lobby { get; init; }
         public required string SourceKey { get; init; }
+        public string? Install { get; init; }
         public required IPAddress? JoinerPublicAddress { get; init; }
         // ReservationSeconds when null.
         public int? LifetimeSeconds { get; init; }
@@ -1413,6 +1543,7 @@ public sealed class MatchmakingStore
             JoinKeyHash = Secrets.Hash(joinKey),
             Lobby = lobby,
             SourceKey = request.SourceKey,
+            Install = request.Install,
             PublicAddress = request.JoinerPublicAddress,
             TraversalKey = Secrets.NewKey(),
             ExpiresAt = now.AddSeconds(request.LifetimeSeconds ?? _options.ReservationSeconds),
@@ -1743,6 +1874,91 @@ public sealed class MatchmakingStore
         while (times.Count > MaxTrackedPerRecord)
         {
             times.Remove(times.MinBy(t => t.Value).Key);
+        }
+    }
+
+    #endregion
+
+    #region Departures and installs
+
+    public static string? NormalizeInstall(string? value) => value is { Length: >= MinInstallLength and <= MaxInstallLength } && value.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f')) ? value : null;
+
+
+    /// <summary>
+    /// Generates requester from given source key/install
+    /// </summary>
+    /// <param name="sourceKey"></param>
+    /// <param name="install"></param>
+    /// <param name="now"></param>
+    /// <returns></returns>
+    Requester RequesterLocked(string sourceKey, string? install, DateTimeOffset now)
+    {
+        if (install == null)
+        {
+            return new Requester(sourceKey, null, now);
+        }
+
+        if (_installs.TryGetValue(install, out InstallRecord? record))
+        {
+            record.LastSeen = now;
+            return new Requester(sourceKey, install, record.FirstSeen);
+        }
+
+        if (_installs.Count < MaxTrackedInstalls)
+        {
+            _installs.Add(install, new InstallRecord { FirstSeen = now, LastSeen = now });
+        }
+        return new Requester(sourceKey, install, now);
+    }
+
+
+    /// <summary>
+    /// Records a player leaving a lobby
+    /// </summary>
+    /// <param name="lobby"></param>
+    /// <param name="departure"></param>
+    static void RecordDepartureLocked(Lobby lobby, Departure departure)
+    {
+        if (departure.MemberId is not null && lobby.Departures.Find(d => d.MemberId == departure.MemberId) is { } earlier)
+        {
+            lobby.Departures.Remove(earlier);
+            departure.Kicked |= earlier.Kicked;
+        }
+
+        lobby.Departures.Add(departure);
+        // Added in time order, so the first is the oldest.
+        if (lobby.Departures.Count > MaxTrackedPerRecord)
+        {
+            lobby.Departures.RemoveAt(0);
+        }
+    }
+
+    /// <summary>
+    /// Cleans up the departures list
+    /// </summary>
+    /// <param name="now"></param>
+    void SweepDeparturesLocked(DateTimeOffset now)
+    {
+        TimeSpan left = TimeSpan.FromSeconds(_options.LeaveBlockSeconds);
+        TimeSpan kicked = TimeSpan.FromSeconds(Math.Max(_options.KickBlockSeconds, _options.LeaveBlockSeconds));
+        left = left > KickReportGrace ? left : KickReportGrace;
+        kicked = kicked > KickReportGrace ? kicked : KickReportGrace;
+        foreach (Lobby lobby in _lobbies.Values)
+        {
+            if (lobby.Departures.Count > 0)
+            {
+                lobby.Departures.RemoveAll(d => now - d.At >= (d.Kicked ? kicked : left));
+            }
+        }
+
+        if (now < _nextInstallSweep)
+        {
+            return;
+        }
+        _nextInstallSweep = now + InstallSweepInterval;
+        foreach (string install in _installs.Where(i => now - i.Value.LastSeen >= InstallMemory).Select(i => i.Key).ToList())
+        {
+            _installs.Remove(install);
         }
     }
 
@@ -2109,6 +2325,7 @@ public sealed class MatchmakingStore
             RemoveReservationLocked(reservation);
         }
         SweepReachabilityLocked(now);
+        SweepDeparturesLocked(now);
 
         // Settled members only need to answer polls until their next step is under way.
         TimeSpan settledRetention = TimeSpan.FromSeconds(_options.MigrationJoinSeconds);
@@ -2150,7 +2367,10 @@ public sealed class MatchmakingStore
                     lobbies.Add(SaveLobbyLocked(lobby, now));
                 }
             }
-            saved = new SavedStore(SavedStore.CurrentFormat, now, _nextLobbySequence, lobbies);
+            saved = new SavedStore(SavedStore.CurrentFormat, now, _nextLobbySequence, lobbies)
+            {
+                Installs = [.. _installs.Select(i => new SavedInstall(i.Key, i.Value.FirstSeen, i.Value.LastSeen))],
+            };
         }
         _stopping.Cancel();
         return saved;
@@ -2166,6 +2386,7 @@ public sealed class MatchmakingStore
             ReplacedHostKeyHashes = [.. lobby.ReplacedHostKeyHashes],
             GameVersion = lobby.GameVersion,
             SourceKey = lobby.SourceKey,
+            HostInstall = lobby.HostInstall,
             InviteCode = lobby.InviteCode,
             State = lobby.State,
             WaitingSince = lobby.WaitingSince,
@@ -2184,6 +2405,7 @@ public sealed class MatchmakingStore
             // Other outcomes belong to a migration, and migrations are not saved.
             SettledMembers = [.. lobby.SettledMembers.Where(m => m.Outcome == MigrationState.HostAlive).Select(SaveMember)],
             Reservations = [.. lobby.Reservations.Where(r => r.ExpiresAt > now).Select(SaveReservationLocked)],
+            Departures = [.. lobby.Departures.Select(d => new SavedDeparture(d.MemberId, d.Install, d.SourceKey, d.At, d.Kicked))],
         };
     }
 
@@ -2194,6 +2416,7 @@ public sealed class MatchmakingStore
             Id = reservation.Id,
             JoinKeyHash = reservation.JoinKeyHash,
             SourceKey = reservation.SourceKey,
+            Install = reservation.Install,
             PublicAddress = reservation.PublicAddress?.ToString(),
             TraversalKey = reservation.TraversalKey,
             ExpiresAt = reservation.ExpiresAt,
@@ -2213,6 +2436,7 @@ public sealed class MatchmakingStore
             Id = member.Id,
             KeyHash = member.KeyHash,
             SourceKey = member.SourceKey,
+            Install = member.Install,
             PublicAddress = member.PublicAddress?.ToString(),
             JoinedAt = member.JoinedAt,
             SettledAt = member.SettledAt,
@@ -2250,6 +2474,7 @@ public sealed class MatchmakingStore
                 HostKeyHash = s.HostKeyHash,
                 GameVersion = s.GameVersion,
                 SourceKey = s.SourceKey,
+                HostInstall = NormalizeInstall(s.HostInstall),
                 InviteCode = s.InviteCode,
                 State = s.State,
                 WaitingSince = Shift(s.WaitingSince),
@@ -2271,6 +2496,11 @@ public sealed class MatchmakingStore
             foreach ((string joiner, DateTimeOffset at) in s.Abandoned)
             {
                 lobby.Abandoned[joiner] = Shift(at);
+            }
+
+            foreach (SavedDeparture d in s.Departures.TakeLast(MaxTrackedPerRecord))
+            {
+                lobby.Departures.Add(new Departure { MemberId = d.MemberId, Install = NormalizeInstall(d.Install), SourceKey = d.SourceKey, At = Shift(d.At), Kicked = d.Kicked });
             }
 
             List<(UInt128 Id, UdpTicketRecord Record)> tickets = [];
@@ -2302,6 +2532,7 @@ public sealed class MatchmakingStore
                     JoinKeyHash = r.JoinKeyHash,
                     Lobby = lobby,
                     SourceKey = r.SourceKey,
+                    Install = NormalizeInstall(r.Install),
                     PublicAddress = Address(r.PublicAddress),
                     TraversalKey = r.TraversalKey,
                     ExpiresAt = Shift(r.ExpiresAt),
@@ -2327,6 +2558,7 @@ public sealed class MatchmakingStore
             KeyHash = m.KeyHash,
             Lobby = lobby,
             SourceKey = m.SourceKey,
+            Install = NormalizeInstall(m.Install),
             PublicAddress = Address(m.PublicAddress),
             JoinedAt = Shift(m.JoinedAt),
             Outcome = outcome,
@@ -2359,6 +2591,39 @@ public sealed class MatchmakingStore
                 count++;
             }
             _nextLobbySequence = Math.Max(_nextLobbySequence, saved.NextLobbySequence);
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Reinstates the installs list across server restarts
+    /// </summary>
+    /// <param name="saved"></param>
+    /// <returns></returns>
+    internal int RestoreInstalls(SavedStore saved)
+    {
+        DateTimeOffset now = _time.GetUtcNow();
+        TimeSpan down = now > saved.SavedAt ? now - saved.SavedAt : TimeSpan.Zero;
+        int count = 0;
+        lock (_lock)
+        {
+            foreach (SavedInstall s in saved.Installs)
+            {
+                if (_installs.Count >= MaxTrackedInstalls)
+                {
+                    break;
+                }
+
+                if (NormalizeInstall(s.Install) is not { } install || now - (s.LastSeen + down) >= InstallMemory)
+                {
+                    continue;
+                }
+
+                if (_installs.TryAdd(install, new InstallRecord { FirstSeen = s.FirstSeen + down, LastSeen = s.LastSeen + down }))
+                {
+                    count++;
+                }
+            }
         }
         return count;
     }
@@ -2670,6 +2935,8 @@ public sealed class MatchmakingStore
         public required string GameVersion { get; init; }
         // The current host's address group, for per-address limits.
         public required string SourceKey { get; set; }
+        // The current host ID
+        public string? HostInstall { get; set; }
         public required string InviteCode { get; set; }
         public required LobbySnapshot State { get; set; }
         // When the lobby opened or last returned to the Lobby phase; search ranks older first.
@@ -2702,6 +2969,34 @@ public sealed class MatchmakingStore
         public Dictionary<string, DateTimeOffset> Abandoned { get; } = new(StringComparer.Ordinal);
         public DateTimeOffset? LastJoinedAt { get; set; }
         public DateTimeOffset LastProbeAt { get; set; } = DateTimeOffset.MinValue;
+
+        /// <summary>
+        /// List of players who have left the lobby
+        /// </summary>
+        public List<Departure> Departures { get; } = [];
+    }
+
+    /// <summary>
+    /// Defines how a player left a lobby so matchmaker can properly route them to a lobby on retyr
+    /// </summary>
+    sealed class Departure
+    {
+        // The member's reservation ID; null for a host.
+        public required string? MemberId { get; init; }
+        public required string? Install { get; init; }
+        public required string SourceKey { get; init; }
+        public required DateTimeOffset At { get; set; }
+        public bool Kicked { get; set; }
+
+        public static Departure Of(Member member, DateTimeOffset at, bool kicked = false) => new() { MemberId = member.Id, Install = member.Install, SourceKey = member.SourceKey, At = at, Kicked = kicked };
+    }
+
+    readonly record struct Requester(string SourceKey, string? Install, DateTimeOffset InstallFirstSeen);
+
+    sealed class InstallRecord
+    {
+        public required DateTimeOffset FirstSeen { get; init; }
+        public required DateTimeOffset LastSeen { get; set; }
     }
 
     // A joiner address, for telling a host nobody can reach from a player who can reach nobody.
@@ -2736,6 +3031,7 @@ public sealed class MatchmakingStore
         public required byte[] KeyHash { get; init; }
         public required Lobby Lobby { get; init; }
         public required string SourceKey { get; init; }
+        public string? Install { get; init; }
         public required IPAddress? PublicAddress { get; init; }
         public required DateTimeOffset JoinedAt { get; init; }
         public DateTimeOffset? ReportedLostAt { get; set; }
@@ -2752,6 +3048,7 @@ public sealed class MatchmakingStore
         public required byte[] JoinKeyHash { get; init; }
         public required Lobby Lobby { get; init; }
         public required string SourceKey { get; init; }
+        public string? Install { get; init; }
         public required IPAddress? PublicAddress { get; init; }
         public required string TraversalKey { get; init; }
         public required DateTimeOffset ExpiresAt { get; init; }
@@ -2788,6 +3085,7 @@ public sealed class MatchmakingStore
         public required byte[] KeyHash { get; init; }
         public required SearchRequest Request { get; init; }
         public required HashSet<string> Excluded { get; init; }
+        public required Requester Player { get; init; }
         public required string SourceKey { get; init; }
         public required IPAddress? PublicAddress { get; init; }
         public required DateTimeOffset CreatedAt { get; init; }

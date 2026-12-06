@@ -234,6 +234,9 @@ public sealed record IntroductionList(long Version, IReadOnlyList<Introduction> 
 // host. CanHost says whether this member could take over (it has the lobby's state).
 public sealed record HostLostReport(bool CanHost = true);
 
+// Info about a kicked member. If member id is null, it's the host itself getting the boot
+public sealed record KickRequest(string? MemberId = null);
+
 // What the new host needs to take the lobby over: its new host key and UDP ticket, and
 // the last reported state and revision to continue from. ExpectedPlayers counts the new
 // host and every member the server is sending to join it.
@@ -391,6 +394,7 @@ public sealed record ServerError(string Code, string Message);
 [JsonSerializable(typeof(ServerStats))]
 [JsonSerializable(typeof(GalaxyStats))]
 [JsonSerializable(typeof(HostLostReport))]
+[JsonSerializable(typeof(KickRequest))]
 [JsonSerializable(typeof(MigrationStatus))]
 [JsonSerializable(typeof(ServerError))]
 sealed partial class MilanJsonContext : JsonSerializerContext;

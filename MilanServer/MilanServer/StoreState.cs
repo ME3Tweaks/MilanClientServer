@@ -37,16 +37,19 @@ sealed class StoreStateFile(MatchmakingStore store, IOptions<MilanServerOptions>
                 logger.LogWarning("Not restoring lobbies from {Path}: it has format {Format}, and this server reads {Expected}.",
                     _path, saved.Format, SavedStore.CurrentFormat);
             }
-            else if (age > TimeSpan.FromSeconds(options.Value.StateMaxAgeSeconds))
-            {
-                logger.LogWarning("Not restoring lobbies from {Path}: it was saved {Age:0} s ago, more than StateMaxAgeSeconds ({Max} s).",
-                    _path, age.TotalSeconds, options.Value.StateMaxAgeSeconds);
-            }
             else
             {
-                int restored = store.Restore(saved);
-                logger.LogInformation("Restored {Restored} of {Saved} lobbies from {Path}, saved {Age:0} s ago.",
-                    restored, saved.Lobbies.Count, _path, age.TotalSeconds);
+                int installs = store.RestoreInstalls(saved);
+                if (age > TimeSpan.FromSeconds(options.Value.StateMaxAgeSeconds))
+                {
+                    logger.LogWarning("Trimming old lobbies");
+                }
+                else
+                {
+                    int restored = store.Restore(saved);
+                    logger.LogInformation("Restored {Restored} of {Saved} lobbies and {Installs} install records from {Path}, saved {Age:0} s ago.",
+                        restored, saved.Lobbies.Count, installs, _path, age.TotalSeconds);
+                }
             }
         }
         catch (Exception ex)
@@ -90,7 +93,7 @@ sealed class StoreStateFile(MatchmakingStore store, IOptions<MilanServerOptions>
             }
 
             File.Move(temporary, _path, overwrite: true);
-            logger.LogInformation("Saved {Count} lobbies to {Path} for the next start.", saved.Lobbies.Count, _path);
+            logger.LogInformation("Saved {Count} lobbies and {Installs} install records to {Path} for the next start.", saved.Lobbies.Count, saved.Installs.Count, _path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -105,7 +108,11 @@ sealed record SavedStore(int Format, DateTimeOffset SavedAt, long NextLobbySeque
 {
     // Bump when a saved field changes meaning; a file in another format is ignored.
     public const int CurrentFormat = 1;
+
+    public IReadOnlyList<SavedInstall> Installs { get; init; } = [];
 }
+
+sealed record SavedInstall(string Install, DateTimeOffset FirstSeen, DateTimeOffset LastSeen);
 
 // Every property is required, so a file missing one is rejected rather than half-restored.
 sealed record SavedLobby
@@ -133,13 +140,18 @@ sealed record SavedLobby
     public required IReadOnlyList<SavedMember> Members { get; init; }
     public required IReadOnlyList<SavedMember> SettledMembers { get; init; }
     public required IReadOnlyList<SavedReservation> Reservations { get; init; }
+    public string? HostInstall { get; init; }
+    public IReadOnlyList<SavedDeparture> Departures { get; init; } = [];
 }
+
+sealed record SavedDeparture(string? MemberId, string? Install, string SourceKey, DateTimeOffset At, bool Kicked);
 
 sealed record SavedMember
 {
     public required string Id { get; init; }
     public required byte[] KeyHash { get; init; }
     public required string SourceKey { get; init; }
+    public string? Install { get; init; }
     public required string? PublicAddress { get; init; }
     public required DateTimeOffset JoinedAt { get; init; }
     public required DateTimeOffset SettledAt { get; init; }
@@ -150,6 +162,7 @@ sealed record SavedReservation
     public required string Id { get; init; }
     public required byte[] JoinKeyHash { get; init; }
     public required string SourceKey { get; init; }
+    public string? Install { get; init; }
     public required string? PublicAddress { get; init; }
     public required string TraversalKey { get; init; }
     public required DateTimeOffset ExpiresAt { get; init; }

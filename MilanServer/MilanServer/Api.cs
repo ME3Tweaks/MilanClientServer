@@ -9,6 +9,7 @@ public static class Api
     public const string CreatePolicy = "create";
     public const string RedeemPolicy = "redeem";
     public const string AccessKeyHeader = "X-Milan-Access-Key";
+    public const string InstallHeader = "X-Milan-Install";
     public const string GalaxyStatsPath = "/v1/stats/galaxy";
 
     /// <summary>
@@ -136,7 +137,7 @@ public static class Api
         });
 
         v1.MapPost("/lobbies", (CreateLobbyRequest request, HttpContext http, MatchmakingStore store) =>
-            Respond(store.CreateLobby(request, http.Connection.RemoteIpAddress),
+            Respond(store.CreateLobby(request, http.Connection.RemoteIpAddress, Install(http)),
                 created => Results.Created($"/v1/lobbies/{created.LobbyId}", created)))
             .RequireRateLimiting(CreatePolicy);
 
@@ -149,13 +150,16 @@ public static class Api
         v1.MapPost("/lobbies/{lobbyId}/invite", (string lobbyId, HttpContext http, MatchmakingStore store) =>
             Respond(store.RotateInviteCode(lobbyId, BearerToken(http)), Results.Ok));
 
+        v1.MapPost("/lobbies/{lobbyId}/kicks", (string lobbyId, KickRequest request, HttpContext http, MatchmakingStore store) =>
+            Respond(store.ReportKick(lobbyId, BearerToken(http), request)));
+
         // Long-poll; "after" is the version from the previous response (omit it to return at once).
         v1.MapPost("/lobbies/{lobbyId}/introductions/poll", async (string lobbyId, long? after, HttpContext http, MatchmakingStore store) =>
             Respond(await store.PollIntroductionsAsync(lobbyId, BearerToken(http), after ?? -1, http.RequestAborted), Results.Ok))
             .WithMetadata(new LongPollEndpoint());
 
         v1.MapPost("/searches", (SearchRequest request, HttpContext http, MatchmakingStore store) =>
-            Respond(store.CreateSearch(request, http.Connection.RemoteIpAddress),
+            Respond(store.CreateSearch(request, http.Connection.RemoteIpAddress, Install(http)),
                 created => Results.Created($"/v1/searches/{created.SearchId}", created)))
             .RequireRateLimiting(CreatePolicy);
 
@@ -167,7 +171,7 @@ public static class Api
             Respond(store.CancelSearch(searchId, BearerToken(http))));
 
         v1.MapPost("/invites/redeem", (RedeemInviteRequest request, HttpContext http, MatchmakingStore store) =>
-            Respond(store.RedeemInvite(request, http.Connection.RemoteIpAddress), Results.Ok))
+            Respond(store.RedeemInvite(request, http.Connection.RemoteIpAddress, Install(http)), Results.Ok))
             .RequireRateLimiting(RedeemPolicy);
 
         v1.MapPost("/reservations/{reservationId}/joined", (string reservationId, HttpContext http, MatchmakingStore store) =>
@@ -211,6 +215,8 @@ public static class Api
     static bool IsStatsToken(string expected, string presented) =>
         expected.Length > 0 && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
             System.Text.Encoding.UTF8.GetBytes(expected), System.Text.Encoding.UTF8.GetBytes(presented));
+
+    static string? Install(HttpContext http) => MatchmakingStore.NormalizeInstall(http.Request.Headers[InstallHeader].ToString());
 
     static string? BearerToken(HttpContext http)
     {
