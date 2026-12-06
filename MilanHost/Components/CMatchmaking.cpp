@@ -750,6 +750,7 @@ namespace
         constexpr LocalizedText InvitesHostOnly{ 49875717, L"Only the host can invite players to a private lobby." };
         constexpr LocalizedText AccessKeyRejected{ 49875718, L"The matchmaking server's password is missing or wrong. Check it in Options > Network." };
         constexpr LocalizedText UpdateAvailable{ 49875721, L"Legendary Edition Multiplayer {0} is available. Update to find more players." };
+        constexpr LocalizedText Kicked{ 49875722, L"You were removed from this lobby. Try again later." };
         constexpr LocalizedText StrictNat{ 724659, L"Players may experience difficulties connecting to your game due to network configuration restrictions." };
     }
 
@@ -1020,7 +1021,6 @@ namespace
         return (*FSocketWin_SendTo_orig)(Socket, const_cast<BYTE*>(Data.data()), static_cast<INT>(Data.size()), &Sent, &Destination) != 0
             && Sent == static_cast<INT>(Data.size());
     }
-}
 
 
 // ! Session flows.
@@ -1765,6 +1765,10 @@ namespace
             return Localize(Text::ServerBusy);
         if (Code == "access_key_invalid")
             return Localize(Text::AccessKeyRejected);
+        if (Code == "kicked")
+        {
+            return Localize(Text::Kicked);
+        }
         if (Result.Status == 0)
             return Localize(Text::ServerUnreachable);
         return Localize(Text::JoinFailed, Widen(DescribeFailure(Result)));
@@ -1849,6 +1853,25 @@ namespace
 
         // The delete requests above complete under the new generation and are ignored.
         ResetSession(S);
+    }
+
+    // Tells the matchmaker a player was kicked
+    void ReportKick(MatchmakingState& S, std::optional<std::string> const& MemberId)
+    {
+        if (S.Role != EMatchmakingRole::Host || S.LobbyId.empty())
+        {
+            return;
+        }
+        // null member id is used to indicate the host is one the being kicked
+        json const Body{ { "memberId", MemberId ? json(*MemberId) : json(nullptr) } };
+        PostHttp(S, false, L"POST", "/v1/lobbies/" + S.LobbyId + "/kicks", S.HostKey, Body.dump(),
+            [](MatchmakingState&, MatchmakingNet::HttpResult const& Result)
+            {
+                if (Result.Status < 200 || Result.Status >= 300)
+                {
+                    MILAN_WARNW(ELOG_Matchmaking, L"kick report failed: %S", DescribeFailure(Result).c_str());
+                }
+            });
     }
 
     // Leaves the lobby and shows the host-left prompt; On_ConnectionError finds the session
@@ -3536,6 +3559,9 @@ bool CMatchmaking::Initialize(::LESDK::Initializer& Context)
         MILAN_WARNW(ELOG_Matchmaking, L"mod version is unknown: %S (metadata: %s). Matchmaking is disabled: check the installed _metacmm.txt", version.Error.data(), version.MetadataPath.empty() ? L"explicit override or executable path unavailable" : version.MetadataPath.c_str());
     }
 
+    std::optional<std::string> const installId = ModVersion::ReadInstallSource(ModVersion::MetadataPath(std::filesystem::path{ executable }));
+    MatchmakingNet::SetInstallId(installId.value_or(std::string{}));
+
     // Tied to the configured server, so -mmserver naming another one sends no key.
     if (gp_clientConfig != nullptr)
         MatchmakingNet::SetAccessKey(mp_state->BaseUrl, gp_clientConfig->SelectedAccessKey().c_str());
@@ -3545,7 +3571,7 @@ bool CMatchmaking::Initialize(::LESDK::Initializer& Context)
         if (Url->empty() || MatchmakingNet::IsValidBaseUrl(*Url))
             mp_state->BaseUrl = std::move(*Url);
         else
-            MILAN_ERRORW(ELOG_Matchmaking, L"-mmserver must be an http:// or https:// URL (or empty); keeping %S", mp_state->BaseUrl.c_str());
+            MILAN_ERRORW(ELOG_Matchmaking, L"-mmserver '%S' must be an http:// or https:// URL (or empty), keeping %S", Url->c_str(), mp_state->BaseUrl.c_str());
     }
     WarnIfPlainHttp(mp_state->BaseUrl);
     if (std::optional<std::string> Code = CommandLineValue(L"-mmjoin="); Code && !Code->empty())
@@ -3750,6 +3776,7 @@ bool CMatchmaking::On_KickPlayer(USFXOnlineComponentBlazeGame* const Game, FUniq
         {
             // Stop heartbeats without deleting the lobby: the remaining members can
             // report the departed host and use the existing host-migration path.
+            ReportKick(S, std::nullopt);
             ResetSession(S, true);
         }
         else
@@ -3791,11 +3818,15 @@ bool CMatchmaking::On_KickPlayer(USFXOnlineComponentBlazeGame* const Game, FUniq
         {
             if (SamePlayerId(it->second.PlayerId, PlayerId))
             {
+                // Must run before dropping player or server won't know about it
+                ReportKick(S, it->first);
                 S.Joiners.erase(it->first);
                 it = S.AdmittedMembers.erase(it);
             }
             else
+            {
                 ++it;
+            }
         }
         S.NextHeartbeat = Clock::now();
         struct { FUniqueNetId kickedPlayer; } Parms{ PlayerId };

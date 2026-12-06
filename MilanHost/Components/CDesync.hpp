@@ -56,8 +56,20 @@ public:
 
 private:
 
+    enum class ClientCaptureRequest
+    {
+        None,
+        Start,
+        Stop,
+    };
+
     void RegisterCommands();
     void LoadConfig();
+
+    void StartCapture(wchar_t const* Params);
+    void StopCapture();
+    void StartPeriodicSnapshots(wchar_t const* Params);
+    void SendCaptureRequest(UNetConnection* Connection, wchar_t const* Request);
 
     bool OpenFile();
     void CloseFile();
@@ -94,9 +106,12 @@ private:
     float                                                   m_interval{ 0.0f };
     float                                                   m_timer{ 0.0f };
     std::unordered_set<UNetConnection*>                     m_capableConnections{};
+    bool                                                    m_bCaptureClients{ false };  // set to true when using capture.start
+    std::unordered_set<UNetConnection*>                     m_captureStartPending{};
 
     // Client state.
     std::vector<int>                                        m_clientPendingSequences{};
+    ClientCaptureRequest                                    m_clientCaptureRequest{ ClientCaptureRequest::None };
     int                                                     m_lastSequence{ -1 };
     APlayerController*                                      mp_helloController{ nullptr };
     float                                                   m_helloTimer{ 0.0f };

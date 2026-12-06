@@ -13,6 +13,7 @@
 
 #include "Components/CCommands.hpp"
 #include "Components/CDesync.hpp"
+#include "NetProf/NetProfStream.hpp"
 
 
 using json = nlohmann::json;
@@ -362,13 +363,7 @@ void CDesync::RegisterCommands()
                 return true;
             }
 
-            LoadConfig();
-            float const Requested = (Params != nullptr && *Params != L'\0') ? std::wcstof(Params, nullptr) : 0.0f;
-            m_interval = Requested > 0.0f ? Requested : m_defaultInterval;
-            m_timer = 0.0f;
-            mp_hostSnapOrigin = "timer";
-
-            MILAN_INFOW(ELOG_Desync, L"desync: snapshots every %.2f s", m_interval);
+            StartPeriodicSnapshots(Params);
             return true;
         });
 
@@ -420,6 +415,83 @@ void CDesync::RegisterCommands()
             CloseFile();
             return true;
         });
+
+    Commands.RegisterCommand(L"capture", L"start",
+        [this](wchar_t const* const Params)
+        {
+            StartCapture(Params);
+            return true;
+        });
+
+    Commands.RegisterCommand(L"capture", L"stop",
+        [this](wchar_t const*)
+        {
+            StopCapture();
+            return true;
+        });
+}
+
+void CDesync::StartPeriodicSnapshots(wchar_t const* const Params)
+{
+    LoadConfig();
+    float const Requested = (Params != nullptr && *Params != L'\0') ? std::wcstof(Params, nullptr) : 0.0f;
+    m_interval = Requested > 0.0f ? Requested : m_defaultInterval;
+    m_timer = 0.0f;
+    mp_hostSnapOrigin = "timer";
+
+    MILAN_INFOW(ELOG_Desync, L"desync: snapshots every %.2f s", m_interval);
+}
+
+void CDesync::StartCapture(wchar_t const* const Params)
+{
+    if (NetworkCapture::Global() == nullptr)
+    {
+        NetworkCapture::GlobalInitialize();
+    }
+
+    if (IsClient())
+    {
+        MILAN_INFOW(ELOG_Desync, L"capture: netprof started");
+    }
+
+    StartPeriodicSnapshots(Params);
+    m_bCaptureClients = true;
+    m_captureStartPending = m_capableConnections;
+    MILAN_INFOW(ELOG_Desync, L"capture: netprof and desync started, %zu client(s) asked to capture", m_captureStartPending.size());
+}
+
+void CDesync::StopCapture()
+{
+    if (!IsClient() && m_bCaptureClients)
+    {
+        UNetDriver* const Driver = WorldDriver();
+        if (Driver != nullptr)
+        {
+            for (UNetConnection* const Connection : Driver->ChildConnections)
+            {
+                if (m_capableConnections.contains(Connection))
+                {
+                    SendCaptureRequest(Connection, L"capture stop");
+                }
+            }
+        }
+    }
+
+    m_bCaptureClients = false;
+    m_captureStartPending.clear();
+    m_interval = 0.0f;
+    CloseFile();
+    NetworkCapture::GlobalClose();
+    MILAN_INFOW(ELOG_Desync, L"capture: netprof and desync stopped");
+}
+
+void CDesync::SendCaptureRequest(UNetConnection* const Connection, wchar_t const* const Request)
+{
+    if (Connection == nullptr || Connection->Actor == nullptr)
+    {
+        return;
+    }
+    Connection->Actor->eventClientMessage(FString{ Request }, MessageType(), 0.0f);
 }
 
 void CDesync::LoadConfig()
@@ -793,6 +865,19 @@ void CDesync::On_GameEngineTick(float const Delta)
     {
         SendHello(Delta);
 
+        ClientCaptureRequest const Request = std::exchange(m_clientCaptureRequest, ClientCaptureRequest::None);
+        if (Request == ClientCaptureRequest::Start && NetworkCapture::Global() == nullptr)
+        {
+            NetworkCapture::GlobalInitialize();
+            MILAN_INFOW(ELOG_Desync, L"capture: host started a capture, netprof started");
+        }
+        else if (Request == ClientCaptureRequest::Stop)
+        {
+            CloseFile();
+            NetworkCapture::GlobalClose();
+            MILAN_INFOW(ELOG_Desync, L"capture: host stopped the capture, netprof and desync stopped");
+        }
+
         for (int const Sequence : m_clientPendingSequences)
             TakeSnapshot(Sequence, "host");
         m_clientPendingSequences.clear();
@@ -801,6 +886,21 @@ void CDesync::On_GameEngineTick(float const Delta)
 
     mp_helloController = nullptr;
     PruneCapableConnections();
+
+    if (!m_captureStartPending.empty())
+    {
+        if (UNetDriver* const Driver = WorldDriver(); Driver != nullptr)
+        {
+            for (UNetConnection* const Connection : Driver->ChildConnections)
+            {
+                if (m_captureStartPending.contains(Connection))
+                {
+                    SendCaptureRequest(Connection, L"capture start");
+                }
+            }
+        }
+        m_captureStartPending.clear();
+    }
 
     if (m_interval > 0.0f)
     {
@@ -839,8 +939,19 @@ bool CDesync::On_UObject_ProcessEvent(UObject* const Context, UFunction* const F
             return false;
 
         int Sequence = 0;
-        if (Params->S.Length() > 0 && std::swscanf(Params->S.Chars(), L"snap %d", &Sequence) == 1)
+        std::wstring_view const Text{ Params->S.Chars(), Params->S.Length() };
+        if (Text == L"capture start")
+        {
+            m_clientCaptureRequest = ClientCaptureRequest::Start;
+        }
+        else if (Text == L"capture stop")
+        {
+            m_clientCaptureRequest = ClientCaptureRequest::Stop;
+        }
+        else if (Params->S.Length() > 0 && std::swscanf(Params->S.Chars(), L"snap %d", &Sequence) == 1)
+        {
             m_clientPendingSequences.push_back(Sequence);
+        }
         return true;
     }
 
@@ -861,7 +972,13 @@ bool CDesync::On_UObject_ProcessEvent(UObject* const Context, UFunction* const F
         if (Request == L"hello" && Connection != nullptr)
         {
             if (m_capableConnections.insert(Connection).second)
+            {
                 MILAN_INFOW(ELOG_Desync, L"desync: player %d can take snapshots", PlayerIdOf(Controller));
+                if (m_bCaptureClients)
+                {
+                    m_captureStartPending.insert(Connection);
+                }
+            }
         }
         else if (Request == L"snap")
         {
