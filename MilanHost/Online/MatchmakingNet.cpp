@@ -13,6 +13,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -333,6 +334,55 @@ namespace
         static AccessKeyState State{};
         return State;
     }
+
+    // Mod Manager's install source
+    struct InstallIdState
+    {
+        std::mutex      Mutex{};
+        std::string     Id{};
+    };
+
+    InstallIdState& InstallId()
+    {
+        static InstallIdState State{};
+        return State;
+    }
+
+    // Generates a hash based on the given ID and matchmaking server config
+    std::string InstallKeyFor(std::string const& Id, CrackedUrl const& Url)
+    {
+        if (Id.empty())
+        {
+            return {};
+        }
+        int const Length = ::WideCharToMultiByte(CP_UTF8, 0, Url.Host.data(), static_cast<int>(Url.Host.size()), nullptr, 0, nullptr, nullptr);
+        std::string Server(static_cast<std::size_t>((std::max)(Length, 0)), '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, Url.Host.data(), static_cast<int>(Url.Host.size()), Server.data(), Length, nullptr, nullptr);
+        for (char& C : Server)
+        {
+            if (C >= 'A' && C <= 'Z')
+            {
+                C = static_cast<char>(C - 'A' + 'a');
+            }
+        }
+        Server += ":" + std::to_string(Url.Port);
+
+        std::array<std::uint8_t, 32> Mac{};
+        if (!MatchmakingNet::HmacSha256({ reinterpret_cast<std::uint8_t const*>(Id.data()), Id.size() },
+            { reinterpret_cast<std::uint8_t const*>(Server.data()), Server.size() }, Mac))
+        {
+            return {};
+        }
+        constexpr char Digits[] = "0123456789abcdef";
+        std::string Key{};
+        Key.reserve(Mac.size() * 2);
+        for (std::uint8_t const Byte : Mac)
+        {
+            Key.push_back(Digits[Byte >> 4]);
+            Key.push_back(Digits[Byte & 0x0F]);
+        }
+        return Key;
+    }
 }
 
 
@@ -448,6 +498,18 @@ namespace MatchmakingNet
                 Headers += L"X-Milan-Access-Key: " + Widen(Key->second) + L"\r\n";
             }
         }
+        {
+            InstallIdState& Install = InstallId();
+            std::string Id{};
+            {
+                std::lock_guard Lock{ Install.Mutex };
+                Id = Install.Id;
+            }
+            if (std::string const Key = InstallKeyFor(Id, Url); !Key.empty())
+            {
+                Headers += L"X-Milan-Install: " + Widen(Key) + L"\r\n";
+            }
+        }
 
         HINTERNET const Connection = HttpClient().Connect(Url, Result.Error);
         if (Connection == nullptr)
@@ -480,6 +542,19 @@ namespace MatchmakingNet
             Access.Keys[BaseUrl] = Key;
         else
             Access.Keys.erase(BaseUrl);
+    }
+
+    void SetInstallId(std::string const& Id)
+    {
+        InstallIdState& Install = InstallId();
+        std::lock_guard Lock{ Install.Mutex };
+        Install.Id = Id;
+    }
+
+    std::string InstallKey(std::string const& Id, std::string const& BaseUrl)
+    {
+        CrackedUrl Url{};
+        return CrackBaseUrl(BaseUrl, Url) ? InstallKeyFor(Id, Url) : std::string{};
     }
 
     bool IsPlainHttpToRemote(std::string const& BaseUrl)

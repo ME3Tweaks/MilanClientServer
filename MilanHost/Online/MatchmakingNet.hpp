@@ -50,6 +50,14 @@ namespace MatchmakingNet
      */
     void SetAccessKey(std::string const& BaseUrl, std::string const& Key);
 
+    /**
+     * Sets up the install id used when talking with matchmaker
+     */
+    void SetInstallId(std::string const& Id);
+
+    /** The install key that is actually handed to matchmaker. May be empty if missing required info */
+    std::string InstallKey(std::string const& Id, std::string const& BaseUrl);
+
     /** True when @p BaseUrl is plain http:// to a host other than this PC or a LAN address. */
     bool IsPlainHttpToRemote(std::string const& BaseUrl);
 

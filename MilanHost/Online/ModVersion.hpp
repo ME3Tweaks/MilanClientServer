@@ -115,6 +115,81 @@ namespace ModVersion
         return order && *order == 0;
     }
 
+    // Gets the _metacmm.txt for ProjectMilan
+    inline std::filesystem::path MetadataPath(std::filesystem::path const& executable)
+    {
+        auto const gameRoot = executable.parent_path().parent_path().parent_path();
+        if (!executable.is_absolute() || gameRoot.empty() || gameRoot == executable.root_path())
+        {
+            return {};
+        }
+        return gameRoot / L"BioGame" / L"DLC" / L"DLC_MOD_ProjectMilan" / L"_metacmm.txt";
+    }
+
+    // Gets a canonical guid from the text, ensuring it has correct dash patterns
+    inline std::optional<std::string> CanonicalGuid(std::string_view text)
+    {
+        if (text.size() != 36)
+        {
+            return std::nullopt;
+        }
+        std::string guid(text);
+        for (std::size_t i = 0; i < guid.size(); ++i)
+        {
+            char& c = guid[i];
+            bool const dash = i == 8 || i == 13 || i == 18 || i == 23;
+            if (dash)
+            {
+                if (c != '-')
+                {
+                    return std::nullopt;
+                }
+                continue;
+            }
+            if (c >= 'A' && c <= 'F')
+            {
+                c = static_cast<char>(c - 'A' + 'a');
+            }
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            {
+                return std::nullopt;
+            }
+        }
+        return guid;
+    }
+
+    // Reads INSTALLSOURCE data from metacmm
+    inline std::optional<std::string> ReadInstallSource(std::filesystem::path const& metadataPath)
+    {
+        constexpr std::string_view prefix = "[INSTALLSOURCE]";
+        if (metadataPath.empty())
+        {
+            // Not found
+            return std::nullopt;
+        }
+        std::ifstream input(metadataPath, std::ios::binary);
+        std::string line;
+        // find the line
+        for (int count = 0; count < 256 && input.is_open() && ReadLine(input, line, 4096); ++count)
+        {
+            if (line.starts_with(prefix))
+            {
+                // it's this line, trim whitespace from the end and return the rest
+                std::string_view value = std::string_view{ line }.substr(prefix.size());
+                while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
+                {
+                    value.remove_suffix(1);
+                }
+                return CanonicalGuid(value);
+            }
+            if (input.eof())
+            {
+                break;
+            }
+        }
+        return std::nullopt;
+    }
+
     // Resolves the mod version by reading its _metacmm.txt
     inline Result Resolve(std::filesystem::path const& executable, std::string_view configured, std::optional<std::string> const& commandLine = std::nullopt)
     {
@@ -131,13 +206,12 @@ namespace ModVersion
         }
         else
         {
-            auto const gameRoot = executable.parent_path().parent_path().parent_path();
-            if (!executable.is_absolute() || gameRoot.empty() || gameRoot == executable.root_path())
+            result.MetadataPath = MetadataPath(executable);
+            if (result.MetadataPath.empty())
             {
                 result.Error = "could not resolve the running game's root from its executable";
                 return result;
             }
-            result.MetadataPath = gameRoot / L"BioGame" / L"DLC" / L"DLC_MOD_ProjectMilan" / L"_metacmm.txt";
             std::ifstream input(result.MetadataPath, std::ios::binary);
             if (!input.is_open())
             {
