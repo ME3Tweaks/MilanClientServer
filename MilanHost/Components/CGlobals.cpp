@@ -7,6 +7,7 @@
 #include "Engine/InputPromptFix.hpp"
 #include "Engine/DLCConfigReload.hpp"
 #include "Engine/LinkerPatcher.hpp"
+#include "Engine/SharedShaderGuard.hpp"
 #include "Engine/WeaponMuzzleLightGuard.hpp"
 #include "Misc/GuidCacheUtils.hpp"
 #include "NetProf/NetProfDecls.hpp"
@@ -51,6 +52,7 @@ void CGlobals::PostInitialize(::LESDK::Initializer& Context)
 void CGlobals::UninstallSomeHooks(::LESDK::Initializer& Context)
 {
     GuiMovieGuard::Uninstall(Context);
+    SharedShaderGuard::Uninstall(Context);
     AchievementCache::Uninstall(Context);
     InputActionGroup::Uninstall(Context);
     InputPromptFix::Uninstall(Context);
@@ -135,6 +137,7 @@ void CGlobals::InitGlobals(::LESDK::Initializer& Context)
     InputActionGroup::Initialize(Context);
     GuiMovieGuard::Initialize(Context);
     WeaponMuzzleLightGuard::Initialize(Context);
+    SharedShaderGuard::Initialize(Context);
     // Never uninstalled, so shutdown profile saves stay blocked too.
     AchievementGuard::Initialize(Context);
     AchievementCache::Initialize(Context);
