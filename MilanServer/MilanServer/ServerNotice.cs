@@ -12,8 +12,9 @@ public sealed class ServerNotice : IDisposable
     public const string FallbackLanguage = "INT";
     public const int MaxTextLength = 1000;
 
+    // NoticeVersions is null when the notice goes to every version
     sealed record Snapshot(string ExpectedGameVersion, IReadOnlySet<string> Blocked, string Id,
-        IReadOnlyDictionary<string, string> Text, string Signature);
+        IReadOnlyDictionary<string, string> Text, IReadOnlySet<string>? NoticeVersions, string Signature);
 
     readonly ILogger<ServerNotice> _logger;
     readonly LiveConfigFile? _file;
@@ -77,8 +78,9 @@ public sealed class ServerNotice : IDisposable
         }
 
         NoticeText? notice = null;
+        bool versionGetsNotice = current.NoticeVersions is null || (gameVersion is not null && current.NoticeVersions.Contains(gameVersion));
         string key = NormalizeLanguage(language) ?? FallbackLanguage;
-        if (current.Text.TryGetValue(key, out string? text) || current.Text.TryGetValue(FallbackLanguage, out text))
+        if (versionGetsNotice && (current.Text.TryGetValue(key, out string? text) || current.Text.TryGetValue(FallbackLanguage, out text)))
         {
             notice = new NoticeText(current.Id, text);
         }
@@ -144,17 +146,7 @@ public sealed class ServerNotice : IDisposable
             expected = "";
         }
 
-        SortedSet<string> blocked = new(StringComparer.Ordinal);
-        foreach (string? raw in options.BlockedGameVersions)
-        {
-            string version = (raw ?? "").Trim();
-            if (MatchmakingStore.ValidateGameVersion(version) is not null)
-            {
-                logger.LogWarning("Invalid game version presented '{Version}', discarding", version);
-                continue;
-            }
-            blocked.Add(version);
-        }
+        SortedSet<string> blocked = ParseVersions(options.BlockedGameVersions, "BlockedGameVersions", logger);
         if (expected.Length > 0 && blocked.Contains(expected))
         {
             // Sanity Check
@@ -201,7 +193,34 @@ public sealed class ServerNotice : IDisposable
             id = textHash;
         }
 
-        return new Snapshot(expected, blocked, id, texts, $"{expected}|{string.Join(',', blocked)}|{id}|{textHash}");
+        SortedSet<string>? noticeVersions = null;
+        if (options.Notice.GameVersions.Length > 0)
+        {
+            noticeVersions = ParseVersions(options.Notice.GameVersions, "Notice:GameVersions", logger);
+            if (noticeVersions.Count == 0 && texts.Count > 0)
+            {
+                logger.LogWarning("Notice:GameVersions has no valid version(s)");
+            }
+        }
+
+        string forVersions = noticeVersions is null ? "*" : string.Join(',', noticeVersions);
+        return new Snapshot(expected, blocked, id, texts, noticeVersions, $"{expected}|{string.Join(',', blocked)}|{id}|{textHash}|{forVersions}");
+    }
+
+    static SortedSet<string> ParseVersions(string?[] raw, string setting, ILogger logger)
+    {
+        SortedSet<string> versions = new(StringComparer.Ordinal);
+        foreach (string? entry in raw)
+        {
+            string version = (entry ?? "").Trim();
+            if (MatchmakingStore.ValidateGameVersion(version) is not null)
+            {
+                logger.LogWarning("Ignored '{Version}' in {Setting}, unable to parse", version, setting);
+                continue;
+            }
+            versions.Add(version);
+        }
+        return versions;
     }
 
     // Plain text for a message box: "\n" (as typed in an environment variable) and real line
@@ -235,6 +254,8 @@ public sealed class ServerNotice : IDisposable
         _logger.LogInformation("Current game version {Version}; blocked versions {Blocked}; message of the day {Notice}.",
             snapshot.ExpectedGameVersion.Length > 0 ? snapshot.ExpectedGameVersion : "not set",
             snapshot.Blocked.Count > 0 ? string.Join(", ", snapshot.Blocked) : "none",
-            snapshot.Text.Count > 0 ? $"{snapshot.Id} in {string.Join(", ", snapshot.Text.Keys)}" : "none");
+            snapshot.Text.Count == 0 ? "none"
+                : snapshot.NoticeVersions is null ? $"{snapshot.Id} in {string.Join(", ", snapshot.Text.Keys)}"
+                : $"{snapshot.Id} in {string.Join(", ", snapshot.Text.Keys)} for versions {string.Join(", ", snapshot.NoticeVersions)}");
     }
 }

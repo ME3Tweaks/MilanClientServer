@@ -190,6 +190,11 @@ public sealed class MilanNoticeOptions
     /// Language text for the MOTD
     /// </summary>
     public Dictionary<string, string> Text { get; set; } = [];
+
+    /// <summary>
+    /// Exact game versions that get the MOTD. If empty, it goes to everyone
+    /// </summary>
+    public string[] GameVersions { get; set; } = [];
 }
 
 public enum StatsAccess

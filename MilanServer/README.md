@@ -48,7 +48,7 @@ combinations will stop the server at startup with an error naming the setting.
 
 ### Game version and message of the day
 
-These three settings also apply live from `config/milan.json`, with no restart:
+These settings also apply live from `config/milan.json`, with no restart:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -56,6 +56,7 @@ These three settings also apply live from `config/milan.json`, with no restart:
 | `BlockedGameVersions` | empty | Exact versions are refused all matchmaking (`403 version_blocked`) |
 | `Notice:Id` | empty | Message of the day ID. Each client shows a notice once per ID, change it to show the message again |
 | `Notice:Text:<LANG>` | empty | Message text per game language (`INT`, `DEU`, `FRA`, `ITA`, `ESN`, `POL`, `RUS`, `JPN`), falling back to `INT`. Plain text, at most 1000 characters, `\n` for a new line |
+| `Notice:GameVersions` | empty | Exact versions that get the message, e.g. `[ "1.0.36" ]`. Empty sends it to every version |
 
 ```json
 {

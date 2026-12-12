@@ -89,6 +89,47 @@ public sealed class ServerNoticeTests
     }
 
     [Fact]
+    public void GameVersions_LimitTheNotice_ToThoseExactVersions()
+    {
+        MilanLiveOptions options = Settings("1.1.0", "update", texts: [("INT", "Please update")]);
+        options.Notice.GameVersions = [" 1.0.36 ", "has space"];
+        ServerNotice notice = Notice(options);
+
+        Assert.Equal("Please update", notice.For("1.0.36", "INT").Notice!.Text);
+        Assert.Null(notice.For("1.1.0", "INT").Notice);
+        Assert.Null(notice.For("1.0.36.0", "INT").Notice);
+        // A game that sends no version cannot be one of them.
+        Assert.Null(notice.For(null, "INT").Notice);
+        // Only the notice is limited.
+        Assert.True(notice.For("1.0.36", "INT").Outdated);
+    }
+
+    [Fact]
+    public void GameVersions_WithNoValidVersion_SendTheNoticeToNobody()
+    {
+        MilanLiveOptions options = Settings(texts: [("INT", "Hello")]);
+        options.Notice.GameVersions = ["has space", ""];
+
+        Assert.Null(Notice(options).For("1.0.36", "INT").Notice);
+        Assert.Equal("Hello", Notice(Settings(texts: [("INT", "Hello")])).For(null, "INT").Notice!.Text);
+    }
+
+    [Fact]
+    public void GameVersions_ApplyWithoutARestart()
+    {
+        LiveOptions options = new(Settings(texts: [("INT", "Hello")]));
+        ServerNotice notice = new(options, NullLogger<ServerNotice>.Instance);
+        Assert.NotNull(notice.For("1.1.0", null).Notice);
+
+        MilanLiveOptions limited = Settings(texts: [("INT", "Hello")]);
+        limited.Notice.GameVersions = ["1.0.36"];
+        options.Change(limited);
+
+        Assert.Null(notice.For("1.1.0", null).Notice);
+        Assert.NotNull(notice.For("1.0.36", null).Notice);
+    }
+
+    [Fact]
     public void Id_IsMadeFromTheText_UnlessOneIsSet()
     {
         string first = Notice(Settings(texts: [("INT", "Maintenance")])).For(null, null).Notice!.Id;
