@@ -231,13 +231,14 @@ namespace
         return false;
     }
 
-    // Where @p Object keeps its property @p Name of type @p Type, or null; for classes the SDK lacks or Milan overrides.
+    // Where Object keeps its property Name of type Type, or null. Used for classes the SDK lacks or Milan overrides
     void const* FindPropertyValue(UObject const* const Object, SFXName const& Name, UClass const* const Type)
     {
         for (UProperty* Property = Object != nullptr ? Object->Class->PropertyLink : nullptr; Property != nullptr; Property = Property->PropertyLinkNext)
         {
-            if (Property->Name == Name && Property->Class == Type)
+            if (Property->Name == Name && Property->Class == Type) {
                 return reinterpret_cast<BYTE const*>(Object) + Property->Offset;
+            }
         }
         return nullptr;
     }
@@ -1302,8 +1303,10 @@ namespace
         }
     }
 
-    // The wave players see (SFXWaveCoordinator_HordeOperation.CurrentWaveNumber + 1), or 0 before the match's wave
-    // coordinator exists, which leaves the matchmaker to estimate it. Capped at the matchmaker's limit.
+    /// <summary>
+    /// Used to report wave number to matchmaking server
+    /// </summary>
+    /// <returns></returns>
     int HostWaveNumber()
     {
         static SFXName const k_waveCoordinator{ L"WaveCoordinator", 0 };
@@ -1311,12 +1314,8 @@ namespace
         constexpr int k_maxWaveNumber = 10'000;
         UEngine* const Engine = (GEngine != nullptr) ? *GEngine : nullptr;
         AWorldInfo* const WorldInfo = Engine != nullptr ? Engine->GetCurrentWorldInfo() : nullptr;
-        UObject* const* const Coordinator = WorldInfo != nullptr
-            ? static_cast<UObject* const*>(FindPropertyValue(WorldInfo->GRI, k_waveCoordinator, UObjectProperty::StaticClass()))
-            : nullptr;
-        int const* const Wave = Coordinator != nullptr
-            ? static_cast<int const*>(FindPropertyValue(*Coordinator, k_currentWaveNumber, UIntProperty::StaticClass()))
-            : nullptr;
+        UObject* const* const Coordinator = WorldInfo != nullptr ? static_cast<UObject* const*>(FindPropertyValue(WorldInfo->GRI, k_waveCoordinator, UObjectProperty::StaticClass())) : nullptr;
+        int const* const Wave = Coordinator != nullptr ? static_cast<int const*>(FindPropertyValue(*Coordinator, k_currentWaveNumber, UIntProperty::StaticClass())) : nullptr;
         return Wave != nullptr ? std::clamp(*Wave, 0, k_maxWaveNumber - 1) + 1 : 0;
     }
 
