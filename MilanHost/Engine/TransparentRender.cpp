@@ -152,6 +152,27 @@ namespace TransparentRender
             gSavedTimeDilation.clear();
         }
 
+        // Used to keep meshes carried by a pawn (engineer, guardian, etc)
+        bool IsCarriedByPawn(AActor* actor, int depth = 0)
+        {
+            if (actor == nullptr || depth > 6)
+            {
+                return false;
+            }
+
+            if (actor->IsA<APawn>())
+            {
+                return true;
+            }
+
+            if (IsCarriedByPawn(actor->Base, depth + 1))
+            {
+                return true;
+            }
+
+            return actor->Owner != actor->Base && IsCarriedByPawn(actor->Owner, depth + 1);
+        }
+
         void StartCapture()
         {
             if (stage != CaptureStage::Idle) {
@@ -176,7 +197,7 @@ namespace TransparentRender
             for (TypedObjectIterator<UStaticMeshComponent, true, false> it; it; ++it)
             {
                 auto component = *it;
-                if (!component || !component->Owner || !component->bAttached)
+                if (!component || !component->Owner || !component->bAttached || IsCarriedByPawn(component->Owner))
                 {
                     continue;
                 }
