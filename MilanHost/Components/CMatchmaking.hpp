@@ -45,7 +45,13 @@ public:
      * Called from FSocketWin::RecvFrom for every received datagram. Returns true when the
      * datagram is a matchmaking packet, which must then be hidden from UE3.
      */
-    bool On_ReceivedDatagram(FSocket* Socket, BYTE const* Data, INT Length, SOCKADDR_IN const* Source);
+    bool On_ReceivedDatagram(FSocket* Socket, BYTE const* Data, INT Length, SOCKADDR_IN* Source);
+
+    /**
+     * Called from FSocketWin::SendTo for UE3's datagrams. Returns true, with @p Out set, when a
+     * joiner must send them to the port its host's probes came from instead.
+     */
+    bool RedirectDestination(FSocket* Socket, SOCKADDR_IN const& Destination, SOCKADDR_IN& Out) const;
 
     /** BlazeGame::UpdateOnlineGame: the host's match settings changed. */
     void On_HostSettingsChanged(USFXOnlineGameSettings* Settings);

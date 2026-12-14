@@ -49,6 +49,7 @@ bool ClientConfig::TryRead(std::wstring_view const InPath, game::string& OutErro
         MatchmakerCustomUrl = bDefaultUrl ? "" : Url.c_str();
         MatchmakerPassword  = MLN_CONFIG_OPT(Table, "milan.matchmaker.password", std::string, std::string{}).c_str();
         MatchmakerUrl       = SelectedMatchmakerUrl();
+        PortMappingEnabled  = MLN_CONFIG_OPT(Table, "milan.network.upnp", bool, true);
 
         // Build notices list
         if (toml::table const* Notices = Table.at_path("milan.notices").as_table())

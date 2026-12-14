@@ -33,6 +33,7 @@
 #include "Engine/WeaponMuzzleLightGuard.hpp"
 #include "Misc/GuidCacheUtils.hpp"
 #include "NetProf/NetProfStream.hpp"
+#include "Online/PortMapping.hpp"
 #include "Online/SFXOnlineHijacks.hpp"
 #include "Online/TeamBetrayal.hpp"
 #include "Shell/CmdArgs.hpp"
@@ -117,6 +118,8 @@ void BioRequestExit_hook(UBOOL const bForce, INT const ExitCode, INT const Unuse
     }
 #endif
 
+    // Gives the router a moment to drop the game's UPnP mapping
+    PortMapping::Shutdown(std::chrono::milliseconds{ 1500 });
     (*BioRequestExit_orig)(bForce, ExitCode, Unused);
 }
 
@@ -771,7 +774,10 @@ void UWorld_Tick_hook(UWorld* const Context, int const Unknown, float const Delt
 t_FSocketWin_SendTo* FSocketWin_SendTo_orig = nullptr;
 UINT FSocketWin_SendTo_hook(FSocket* Context, BYTE* Data, INT Count, INT* Sent, SOCKADDR_IN* Destination)
 {
-    UINT const Ret = (*FSocketWin_SendTo_orig)(Context, Data, Count, Sent, Destination);
+    // Copy so UE3's own record of the address is never changed
+    SOCKADDR_IN Redirected{};
+    bool const Redirect = Destination != nullptr && COMPONENT(CMatchmaking).RedirectDestination(Context, *Destination, Redirected);
+    UINT const Ret = (*FSocketWin_SendTo_orig)(Context, Data, Count, Sent, Redirect ? &Redirected : Destination);
     if (Count > 0)
     {
         // This would be too verbose even for ELOG_NetHooksTrace.

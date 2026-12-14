@@ -28,6 +28,8 @@
 #include "Engine/MenuScenes.hpp"
 #include "Online/GalaxyStats.hpp"
 #include "Online/MatchmakingNet.hpp"
+#include "Online/NatTraversal.hpp"
+#include "Online/PortMapping.hpp"
 #include "Online/Rendezvous.hpp"
 #include "Online/PeerSecurity.hpp"
 #include "Online/ModVersion.hpp"
@@ -61,6 +63,9 @@ namespace
     constexpr auto k_discoveryRefresh = std::chrono::seconds(20);
     constexpr auto k_discoverySlowRetry = std::chrono::seconds(5);
     constexpr int k_discoveryFastAttempts = 10;
+    // The NAT test asks the matchmaker's second UDP port what it sees, a few times at most
+    constexpr auto k_natTestRetry = std::chrono::seconds(1);
+    constexpr int k_natTestAttempts = 5;
     constexpr auto k_probeInterval = std::chrono::milliseconds(500);
     constexpr auto k_probeWindow = std::chrono::seconds(15);
     // A quick match host that sends nothing this long after the travel is given up, and its lobby
@@ -256,6 +261,17 @@ struct DiscoveryState
     int                             Unanswered{ 0 };
     bool                            Answered{ false };
     Endpoint                        Observed{};
+    // The same request sent to the matchmaker's NAT test port, once Observed is known
+    Clock::time_point               NatTestNext{};
+    int                             NatTestSent{ 0 };
+    std::optional<Endpoint>         NatTestObserved{};
+
+    void RestartNatTest()
+    {
+        NatTestNext = Clock::now();
+        NatTestSent = 0;
+        NatTestObserved.reset();
+    }
 
     void Restart()
     {
@@ -263,7 +279,17 @@ struct DiscoveryState
         Unanswered = 0;
         Answered = false;
         Observed = {};
+        RestartNatTest();
     }
+};
+
+// A joiner sends UE3's traffic for its travel target to the port the host's probes came from
+// (a host behind a symmetric NAT), and shows the replies as coming from the target
+struct HostRedirect
+{
+    FSocket*                        Socket{ nullptr };
+    Endpoint                        Target{};
+    Endpoint                        Actual{};
 };
 
 struct PeerPath
@@ -397,6 +423,7 @@ struct MatchmakingState
     bool                            AccessKeyRejected{ false };   // The last /v1/info refused the access key.
     std::uint32_t                   ServerAddress{ 0 };
     std::uint16_t                   ServerUdpPort{ 0 };
+    std::uint16_t                   ServerNatTestPort{ 0 };     // 0 when the matchmaker has none
     int                             HeartbeatSeconds{ 20 };
     int                             ServerMaxPlayersCeiling{ 0 };   // 0 until known.
     PresenceState                   Presence{};
@@ -408,6 +435,12 @@ struct MatchmakingState
     int                             LocalPort{ -1 };
 
     DiscoveryState                  Discovery{};
+
+    NatTraversal::EMapping          NatMapping{ NatTraversal::EMapping::Unknown };
+    bool                            PortMappingWorked{ false };
+    std::uint16_t                   PortMapRequested{ 0 };
+    PortMapping::Status             PortMap{};
+    std::optional<HostRedirect>     Redirect{};
 
     // The lobby: a host's registered one, or the one a member holds a reservation for. A member
     // only knows the invite code when it joined with one.
@@ -456,6 +489,7 @@ struct MatchmakingState
     Clock::time_point               TravelIssuedAt{};
     bool                            HostAnswered{ false };  // A game packet came from TravelTarget
     int                             ReportedPort{ -1 };
+    std::string                     ReportedCandidates{};
     bool                            JoinedReported{ false };
     long long                       ReservationVersion{ -1 };
     // Migration: a member that lost its host waits for the matchmaker's decision, then, if
@@ -1051,10 +1085,16 @@ namespace
             Next.InfoReady = S.InfoReady;
             Next.ServerAddress = S.ServerAddress;
             Next.ServerUdpPort = S.ServerUdpPort;
+            Next.ServerNatTestPort = S.ServerNatTestPort;
             Next.HeartbeatSeconds = S.HeartbeatSeconds;
         }
         Next.Socket = S.Socket;
         Next.LocalPort = S.LocalPort;
+        Next.NatMapping = S.NatMapping;
+        Next.PortMappingWorked = S.PortMappingWorked;
+        Next.PortMapRequested = S.PortMapRequested;
+        Next.PortMap = S.PortMap;
+        Next.Redirect = S.Redirect;
         Next.Hosted = S.Hosted;
         Next.AutoHost = S.AutoHost;
         Next.PendingJoin = std::move(S.PendingJoin);
@@ -1112,6 +1152,8 @@ namespace
 
                             State.ServerAddress = Address;
                             State.ServerUdpPort = static_cast<std::uint16_t>(Info->at("udpPort").get<int>());
+                            int const NatTestPort = Info->value("natTestPort", 0);
+                            State.ServerNatTestPort = NatTestPort > 0 && NatTestPort <= 65535 ? static_cast<std::uint16_t>(NatTestPort) : 0;
                             State.HeartbeatSeconds = std::max(5, Info->at("heartbeatSeconds").get<int>());
                             State.ServerMaxPlayersCeiling = Info->value("maxPlayersCeiling", 0);
                             State.Presence.Url = Url;
@@ -1220,6 +1262,35 @@ namespace
         S.AdmittedMembers = std::move(active);
     }
 
+    NatTraversal::Address ToNat(Endpoint const& Value)
+    {
+        return { Value.Address, Value.Port };
+    }
+
+    bool PortMappingAllowed()
+    {
+        return gp_clientConfig == nullptr || gp_clientConfig->PortMappingEnabled;
+    }
+
+    // The router's forwarded port, once it is known to forward the public address the matchmaker sees
+    int AdvertisedMappedPort(MatchmakingState const& S)
+    {
+        PortMapping::Status const& M = S.PortMap;
+        bool const Usable = M.State == PortMapping::EState::Mapped && S.LocalPort > 0 && M.LocalPort == S.LocalPort && S.Discovery.Answered && M.ExternalAddress == S.Discovery.Observed.Address;
+        return Usable ? M.ExternalPort : 0;
+    }
+
+    // Adds info to the payload for remapping
+    void AddNatFields(MatchmakingState const& S, json& Body)
+    {
+        if (char const* const Mapping = NatTraversal::WireName(S.NatMapping)) {
+            Body["natMapping"] = Mapping;
+        }
+        if (int const Port = AdvertisedMappedPort(S); Port > 0) {
+            Body["mappedPort"] = Port;
+        }
+    }
+
     // Wave progress is not read yet; an in-progress match reports wave 0.
     json BuildLobbyState(MatchmakingState const& S)
     {
@@ -1252,6 +1323,7 @@ namespace
             State["resolvedMapId"] = *H.ResolvedMapId;
         if (H.ResolvedEnemyId)
             State["resolvedEnemyId"] = *H.ResolvedEnemyId;
+        AddNatFields(S, State);
         return State;
     }
 
@@ -1496,6 +1568,10 @@ namespace
         if (SamePublicAddress)
             if (auto Lan = Find("Lan"))
                 return Lan;
+        // The public mapped port the router is using to get through NAT filtering
+        if (auto Mapped = Find("PublicMapped")) {
+            return Mapped;
+        }
         if (auto Observed = Find("PublicObserved"))
             return Observed;
         if (auto Reported = Find("PublicReported"))
@@ -1625,6 +1701,7 @@ namespace
         S.TravelTarget = *Target;
         S.TravelIssuedAt = Clock::now();
         S.HostAnswered = false;
+        S.Redirect.reset();
         std::string const TravelUrl = Target->ToString() + "?MilanMember=" + S.ReservationId + "?MilanProof=" + Proof;
         if (QuickMatch)
         {
@@ -1729,6 +1806,14 @@ namespace
                 if (!Excluded.empty()) {
                     // Do not match against these lobbies
                     Request["excludeLobbyIds"] = Excluded;
+                }
+                // Info about port remapping we tested earlier
+                if (char const* const Mapping = NatTraversal::WireName(State.NatMapping)) {
+                    Request["natMapping"] = Mapping;
+                }
+                if (State.PortMappingWorked && PortMappingAllowed())
+                {
+                    Request["portMapped"] = true;
                 }
                 PostHttp(State, false, L"POST", "/v1/searches", "", Request.dump(),
                     [](MatchmakingState& Session, MatchmakingNet::HttpResult const& Result)
@@ -2601,6 +2686,7 @@ namespace
 
         // A new socket means a new NAT mapping.
         S.Discovery.Restart();
+        S.Redirect.reset();
     }
 
     void TickDiscovery(MatchmakingState& S, Clock::time_point const Now)
@@ -2631,6 +2717,66 @@ namespace
         }
     }
 
+    // Compares the public endpoint the matchmaker's second port sees with the first one's
+    void TickNatTest(MatchmakingState& S, Clock::time_point const Now)
+    {
+        DiscoveryState& D = S.Discovery;
+        if (S.Socket == nullptr || !S.InfoReady || S.ServerNatTestPort == 0 || !D.Ticket.Valid || !D.Answered || D.NatTestObserved || D.NatTestSent >= k_natTestAttempts || Now < D.NatTestNext)
+        {
+            return;
+        }
+
+        std::array<std::uint8_t, Rendezvous::k_discoveryRequestLength> Packet{};
+        Rendezvous::WriteDiscoveryRequest(Packet, D.Ticket.Id, ++D.Sequence, D.Ticket.Secret);
+        SendDatagram(S.Socket, Packet, S.ServerAddress, S.ServerNatTestPort);
+        D.NatTestNext = Now + k_natTestRetry;
+        if (++D.NatTestSent == k_natTestAttempts) {
+            // Exhausted NAT tests
+            MILAN_INFOW(ELOG_Matchmaking, L"NAT test: no answer from %S, NAT type unknown", MatchmakingNet::FormatIPv4(S.ServerAddress, S.ServerNatTestPort).c_str());
+        }
+    }
+
+    wchar_t const* DescribeMapping(NatTraversal::EMapping const Mapping)
+    {
+        switch (Mapping)
+        {
+            case NatTraversal::EMapping::Independent: return L"endpoint-independent";
+            case NatTraversal::EMapping::Dependent:   return L"endpoint-dependent (symmetric)";
+            default:                                  return L"unknown";
+        }
+    }
+
+    // Keeps the game socket's port mapped on the router while this game hosts or joins.
+    void TickPortMapping(MatchmakingState& S)
+    {
+        bool const Wanted = PortMappingAllowed() && S.Socket != nullptr && S.LocalPort > 0 && S.LocalPort <= 65535 && S.Role != EMatchmakingRole::None && !S.BaseUrl.empty();
+        std::uint16_t const Port = Wanted ? static_cast<std::uint16_t>(S.LocalPort) : 0;
+        if (Port != S.PortMapRequested)
+        {
+            S.PortMapRequested = Port;
+            PortMapping::Request(Port);
+        }
+        if (S.PortMapRequested == 0 && S.PortMap.State == PortMapping::EState::Idle) {
+            return;
+        }
+
+        PortMapping::Status Current = PortMapping::Current();
+        if (Current.Revision == S.PortMap.Revision)
+        {
+            return;
+        }
+        if (Current.State == PortMapping::EState::Mapped && (S.PortMap.State != Current.State || S.PortMap.ExternalPort != Current.ExternalPort))
+        {
+            MILAN_INFOW(ELOG_Matchmaking, L"UPnP: router appears to forward %S to local port %d", MatchmakingNet::FormatIPv4(Current.ExternalAddress, Current.ExternalPort).c_str(), Current.LocalPort);
+        }
+        else if (Current.State == PortMapping::EState::Unavailable && S.PortMap.State != Current.State)
+        {
+            MILAN_INFOW(ELOG_Matchmaking, L"UPnP: no port mapping (%S)", Current.Detail.c_str());
+        }
+        S.PortMappingWorked = S.PortMappingWorked || Current.State == PortMapping::EState::Mapped;
+        S.PortMap = std::move(Current);
+    }
+
     void TickProbes(MatchmakingState& S, PeerPath& Path, Rendezvous::EDirection const Direction, Clock::time_point const Now)
     {
         if (S.Socket == nullptr || Path.Verified || Path.Candidates.empty() || Now >= Path.ProbeUntil || Now < Path.NextProbe)
@@ -2641,6 +2787,22 @@ namespace
         for (auto const& Candidate : Path.Candidates)
             SendDatagram(S.Socket, Packet, Candidate.Address, Candidate.Port);
         Path.NextProbe = Now + k_probeInterval;
+    }
+
+    // Updates what port traffic should go through on the host
+    void UpdateHostRedirect(MatchmakingState& S, FSocket* const Socket, Endpoint const& From)
+    {
+        if (!S.TravelIssued || S.HostAnswered || !NatTraversal::ShouldRedirect(S.TravelTarget.Kind, ToNat(S.TravelTarget), ToNat(From)))
+        {
+            return;
+        }
+        if (S.Redirect && S.Redirect->Socket == Socket && S.Redirect->Actual == From)
+        {
+            // Not updated
+            return;
+        }
+        S.Redirect = HostRedirect{ Socket, S.TravelTarget, From };
+        MILAN_INFOW(ELOG_Matchmaking, L"updating host redirect to %S", From.ToString().c_str());
     }
 
     // The lobby size the host's lobby replicates (SFXGRIMP_Lobby.NumPlayerSlots), or 0 outside the
@@ -2746,16 +2908,25 @@ namespace
             return;
         }
 
-        // Once UE3 has a socket, tell the host how to reach it on the LAN too.
-        if (S.Socket != nullptr && S.LocalPort != S.ReportedPort && !S.ReservationId.empty())
+        // Once UE3 has a socket, tell the host how to reach it on the LAN too, and what the NAT does
+        if (S.Socket != nullptr && !S.ReservationId.empty())
         {
-            S.ReportedPort = S.LocalPort;
-            json const Request{ { "gamePort", S.LocalPort },{ "lanAddresses", MatchmakingNet::LanIPv4Addresses(4) } };
-            PostHttp(S, false, L"PUT", "/v1/reservations/" + S.ReservationId + "/candidates", S.JoinKey, Request.dump(), [](MatchmakingState&, MatchmakingNet::HttpResult const& Result)
-                {
-                    if (Result.Status != 204)
-                        MILAN_WARNW(ELOG_Matchmaking, L"reporting LAN candidates failed: %S", DescribeFailure(Result).c_str());
-                });
+            if (S.LocalPort != S.ReportedPort)
+            {
+                S.ReportedPort = S.LocalPort;
+                S.LanAddresses = MatchmakingNet::LanIPv4Addresses(4);
+            }
+            json Request{ { "gamePort", S.LocalPort },{ "lanAddresses", S.LanAddresses } };
+            AddNatFields(S, Request);
+            if (std::string Body = Request.dump(); S.ReservationId + Body != S.ReportedCandidates)
+            {
+                S.ReportedCandidates = S.ReservationId + Body;
+                PostHttp(S, false, L"PUT", "/v1/reservations/" + S.ReservationId + "/candidates", S.JoinKey, std::move(Body), [](MatchmakingState&, MatchmakingNet::HttpResult const& Result)
+                    {
+                        if (Result.Status != 204)
+                            MILAN_WARNW(ELOG_Matchmaking, L"reporting LAN candidates failed: %S", DescribeFailure(Result).c_str());
+                    });
+            }
         }
 
         // A member rejoining after migration is still in the lost host's world until it travels.
@@ -3998,6 +4169,7 @@ void CMatchmaking::Terminate(::LESDK::Initializer& Context)
     RetireLobbyService();
     if (mp_state->Pipe != nullptr)
         MatchmakingNet::StopControlPipe(*mp_state->Pipe);
+    PortMapping::Shutdown(std::chrono::milliseconds{ 0 });
 
     // Workers keep the mailbox alive through their own shared_ptr and exit on Stop.
     // A worker blocked in WinHTTP finishes its request first; it never touches this state.
@@ -4137,6 +4309,26 @@ void CMatchmaking::RegisterCommands()
                 MILAN_INFOW(ELOG_Matchmaking, L"  join %S waiting for the multiplayer menu", S.PendingJoin.c_str());
             if (S.Discovery.Answered)
                 MILAN_INFOW(ELOG_Matchmaking, L"  observed endpoint %S", S.Discovery.Observed.ToString().c_str());
+            MILAN_INFOW(ELOG_Matchmaking, L"  NAT mapping: %s%s", DescribeMapping(S.NatMapping), S.ServerNatTestPort == 0 ? L" (matchmaker has no NAT test port)" : L"");
+            if (!PortMappingAllowed()) {
+                MILAN_INFOW(ELOG_Matchmaking, L"  UPnP: turned off ([milan.network] upnp)");
+            }
+            else if (S.PortMap.State == PortMapping::EState::Mapped)
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  UPnP: router appears to forward %S to local port %d%s", MatchmakingNet::FormatIPv4(S.PortMap.ExternalAddress, S.PortMap.ExternalPort).c_str(), S.PortMap.LocalPort, AdvertisedMappedPort(S) > 0 ? L" (advertised)" : L" (not advertised: the matchmaker sees another address)");
+            }
+            else if (S.PortMap.State == PortMapping::EState::Unavailable)
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  UPnP: unavailable (%S)", S.PortMap.Detail.c_str());
+            }
+            else
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  UPnP: %s", S.PortMap.State == PortMapping::EState::Working ? L"asking the router" : L"idle");
+            }
+            if (S.Redirect)
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  game traffic for %S goes to %S (the host's NAT answered from that port)", S.Redirect->Target.ToString().c_str(), S.Redirect->Actual.ToString().c_str());
+            }
             if (S.MigrationPending)
                 MILAN_INFOW(ELOG_Matchmaking, L"  lost the host; waiting for the matchmaker to choose a new one");
             else if (S.AwaitingHostCandidates)
@@ -4191,6 +4383,20 @@ void CMatchmaking::TickLostHost()
     ReportConnectionLost();
 }
 
+bool CMatchmaking::RedirectDestination(FSocket* const Socket, SOCKADDR_IN const& Destination, SOCKADDR_IN& Out) const
+{
+    if (mp_state == nullptr || ::GetCurrentThreadId() != mp_state->GameThreadId) {
+        return false;
+    }
+    std::optional<HostRedirect> const& R = mp_state->Redirect;
+    if (!R || R->Socket != Socket || Destination.sin_addr.s_addr != R->Target.Address || ntohs(Destination.sin_port) != R->Target.Port)
+    {
+        return false;
+    }
+    Out = ToSockaddr(R->Actual.Address, R->Actual.Port);
+    return true;
+}
+
 void CMatchmaking::On_GameEngineTick(float const Delta)
 {
     MILAN_UNUSED(Delta);
@@ -4221,6 +4427,8 @@ void CMatchmaking::On_GameEngineTick(float const Delta)
     TickPresence(S, Now);
     TickPendingJoin(S);
     TickDiscovery(S, Now);
+    TickNatTest(S, Now);
+    TickPortMapping(S);
     UpdatePauseInviteAvailability(S, Now);
 
     if (S.Role == EMatchmakingRole::Host && !S.LobbyId.empty())
@@ -4238,7 +4446,7 @@ void CMatchmaking::On_GameEngineTick(float const Delta)
     PublishLobbyServiceState(S);
 }
 
-bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const Data, INT const Length, SOCKADDR_IN const* const Source)
+bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const Data, INT const Length, SOCKADDR_IN* const Source)
 {
     if (Length <= 0)
         return false;
@@ -4246,10 +4454,17 @@ bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const 
     Rendezvous::EPacket const Kind = Rendezvous::Classify(Data, static_cast<std::size_t>(Length));
     if (Kind == Rendezvous::EPacket::None)
     {
-        // Game traffic from the host a joiner traveled to: the path to it works.
-        if (mp_state != nullptr && mp_state->TravelIssued && !mp_state->HostAnswered && Source != nullptr
-            && Source->sin_addr.s_addr == mp_state->TravelTarget.Address && ntohs(Source->sin_port) == mp_state->TravelTarget.Port
-            && ::GetCurrentThreadId() == mp_state->GameThreadId)
+        if (mp_state == nullptr || Source == nullptr || ::GetCurrentThreadId() != mp_state->GameThreadId)
+            return false;
+
+        // UE3 matches packets by connection by address, so redirected traffic needs to use the actual travel target
+        if (std::optional<HostRedirect> const& R = mp_state->Redirect; R && R->Socket == Socket && Source->sin_addr.s_addr == R->Actual.Address && ntohs(Source->sin_port) == R->Actual.Port)
+        {
+            *Source = ToSockaddr(R->Target.Address, R->Target.Port);
+        }
+
+        // Game traffic from the host a joiner traveled to
+        if (mp_state->TravelIssued && !mp_state->HostAnswered && Source->sin_addr.s_addr == mp_state->TravelTarget.Address && ntohs(Source->sin_port) == mp_state->TravelTarget.Port)
         {
             mp_state->HostAnswered = true;
         }
@@ -4268,14 +4483,31 @@ bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const 
     {
         std::uint64_t Sequence = 0;
         Endpoint Observed{};
-        if (!S.Discovery.Ticket.Valid || !(From.Address == S.ServerAddress && From.Port == S.ServerUdpPort)
+        bool const FromNatTest = S.ServerNatTestPort != 0 && From.Address == S.ServerAddress && From.Port == S.ServerNatTestPort;
+        if (!S.Discovery.Ticket.Valid || !(From.Address == S.ServerAddress && (From.Port == S.ServerUdpPort || FromNatTest))
             || !Rendezvous::ReadDiscoveryResponse(Packet, S.Discovery.Ticket.Id, S.Discovery.Ticket.Secret, Sequence, Observed.Address, Observed.Port)
             || Sequence > S.Discovery.Sequence)
         {
             return true;
         }
 
+        if (FromNatTest)
+        {
+            if (!S.Discovery.Answered || S.Discovery.NatTestObserved) {
+                return true;
+            }
+            S.Discovery.NatTestObserved = Observed;
+            NatTraversal::EMapping const Mapping = NatTraversal::Classify(ToNat(S.Discovery.Observed), ToNat(Observed));
+            MILAN_INFOW(ELOG_Matchmaking, L"NAT test: second server port saw %S, first saw %S; NAT mapping is %s", Observed.ToString().c_str(), S.Discovery.Observed.ToString().c_str(), DescribeMapping(Mapping));
+            S.NatMapping = Mapping;
+            return true;
+        }
+
         bool const Changed = !S.Discovery.Answered || !(Observed == S.Discovery.Observed);
+        // The NAT moved this socket to another public endpoint - test the new one!
+        if (S.Discovery.Answered && Changed) {
+            S.Discovery.RestartNatTest();
+        }
         S.Discovery.Answered = true;
         S.Discovery.Unanswered = 0;
         S.Discovery.Observed = Observed;
@@ -4326,6 +4558,9 @@ bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const 
         {
             Path->ProbedBy = From;
             MILAN_INFOW(ELOG_Matchmaking, L"probe received from %S (reservation %S)", From.ToString().c_str(), Path->ReservationId.c_str());
+        }
+        if (Path == &S.HostPath) {
+            UpdateHostRedirect(S, Socket, From);
         }
     }
     else if (Header.Sequence <= Path->ProbeSequence && !Path->Verified)

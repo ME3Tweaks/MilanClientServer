@@ -33,6 +33,8 @@ struct ClientConfig final
     game::string                    MatchmakerCustomUrl{};                      // Never the default server.
     game::string                    MatchmakerPassword{};                       // Sent to the custom server only.
 
+    bool                            PortMappingEnabled{ true };
+
     // [milan.notices]: keyed by matchmaker URL mapped to the Id of the server's message of the day last shown
     game::vector<std::pair<game::string, game::string>> SeenNotices{};
 
