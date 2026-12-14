@@ -76,6 +76,12 @@ add_subdirectory ("LExSDKv2")
 set_target_properties (LESDK-LE3 PROPERTIES FOLDER "ThirdParty")
 
 
+# ! miniupnpc (UPnP port mapping).
+# ========================================
+
+add_subdirectory ("miniupnpc")
+
+
 # ! nlohmann/json interface.
 # ========================================
 
