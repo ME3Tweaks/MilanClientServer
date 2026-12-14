@@ -110,7 +110,10 @@ set (PROJ_SOURCES
   ${PROJ_FOLDER}/Online/LocalPlayerIds.hpp
   ${PROJ_FOLDER}/Online/MPProfile.cpp
   ${PROJ_FOLDER}/Online/MPProfile.hpp
+  ${PROJ_FOLDER}/Online/NatTraversal.hpp
   ${PROJ_FOLDER}/Online/PlayerNamePolicy.hpp
+  ${PROJ_FOLDER}/Online/PortMapping.cpp
+  ${PROJ_FOLDER}/Online/PortMapping.hpp
   ${PROJ_FOLDER}/Online/Rendezvous.cpp
   ${PROJ_FOLDER}/Online/Rendezvous.hpp
   ${PROJ_FOLDER}/Online/SFXOnlineComponentBlazeGame.cpp
@@ -139,7 +142,7 @@ set (PROJ_SOURCES
 
 set (PROJ_LINKS
   LESDK-LE3
-  fpng nlohmann-json renderdoc-api tomlplusplus Zydis
+  fpng miniupnpc nlohmann-json renderdoc-api tomlplusplus Zydis
   d3d11.lib dxgi.lib dxguid.lib
   Ws2_32.lib Winhttp.lib Bcrypt.lib Iphlpapi.lib Shell32.lib
 )
@@ -179,7 +182,8 @@ target_link_libraries (${PROJ_TARGET} PUBLIC ${PROJ_LINKS})
 
 # Uses Winsock 2, WinHTTP, and IP Helper headers, which clash with the Winsock 1
 # declarations that the SDK precompiled header pulls in through <Windows.h>.
-set_source_files_properties (${PROJ_FOLDER}/Online/MatchmakingNet.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties (${PROJ_FOLDER}/Online/MatchmakingNet.cpp ${PROJ_FOLDER}/Online/PortMapping.cpp
+  PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 mln_organize_pchs (${PROJ_TARGET})
 
