@@ -56,6 +56,9 @@ set (PROJ_SOURCES
   ${PROJ_FOLDER}/Engine/ConsoleAutoComplete.hpp
   ${PROJ_FOLDER}/Engine/DLCConfigReload.cpp
   ${PROJ_FOLDER}/Engine/DLCConfigReload.hpp
+  ${PROJ_FOLDER}/Engine/EnemyLocationInterpFix.cpp
+  ${PROJ_FOLDER}/Engine/EnemyLocationInterpFix.hpp
+  ${PROJ_FOLDER}/Engine/EnemyLocationInterpPolicy.hpp
   ${PROJ_FOLDER}/Engine/ExtObject.cpp
   ${PROJ_FOLDER}/Engine/ExtObject.hpp
   ${PROJ_FOLDER}/Engine/GuiMovieGuard.cpp
@@ -81,8 +84,12 @@ set (PROJ_SOURCES
   ${PROJ_FOLDER}/Engine/ConsolePipe.hpp
   ${PROJ_FOLDER}/Engine/MenuScenes.cpp
   ${PROJ_FOLDER}/Engine/MenuScenes.hpp
+  ${PROJ_FOLDER}/Engine/SharedShaderGuard.cpp
+  ${PROJ_FOLDER}/Engine/SharedShaderGuard.hpp
   ${PROJ_FOLDER}/Engine/TransparentRender.cpp
   ${PROJ_FOLDER}/Engine/TransparentRender.hpp
+  ${PROJ_FOLDER}/Engine/WeaponMuzzleLightGuard.cpp
+  ${PROJ_FOLDER}/Engine/WeaponMuzzleLightGuard.hpp
   ${PROJ_FOLDER}/Misc/GuidCacheUtils.cpp
   ${PROJ_FOLDER}/Misc/GuidCacheUtils.hpp
   ${PROJ_FOLDER}/NetProf/NetProfDecls.hpp
