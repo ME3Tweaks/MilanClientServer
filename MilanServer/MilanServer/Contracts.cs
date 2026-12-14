@@ -51,7 +51,21 @@ public enum CandidateKind
     Lan,
     // Address the host's control request came from, with the host-reported game port.
     // Unverified: only reachable when the host has a manual or router-mapped forward.
-    PublicReported
+    PublicReported,
+    // The observed address with the port the peer's router forwards to its game socket (UPnP)
+    // Reachable from any address, whatever the NAT's filtering
+    PublicMapped
+}
+
+// How a peer's NAT picks the public port for its game socket, from the endpoints that the
+// discovery port and the NAT test port saw
+[JsonConverter(typeof(JsonStringEnumConverter<NatMapping>))]
+public enum NatMapping
+{
+    // The same public port for every destination, peers reach the port the server saw
+    Independent,
+    // A new public port per destination (symmetric NAT), peers see another port than the server
+    Dependent
 }
 
 /// <summary>
@@ -119,6 +133,8 @@ public sealed record LobbySnapshot
     public bool MemberInvites { get; init; }
     // Authoritative admitted reservation IDs. Only the listen host may grant/revoke membership.
     public IReadOnlyList<string>? MemberIds { get; init; }
+    public NatMapping? NatMapping { get; init; }
+    public int? MappedPort { get; init; }
 }
 
 public sealed record CreateLobbyRequest(string GameVersion, LobbySnapshot State);
@@ -158,6 +174,8 @@ public sealed record SearchRequest
     /// If player has elected to matchmake into expanded lobbies
     /// </summary>
     public bool? ExpandedLobbies { get; init; }
+    public NatMapping? NatMapping { get; init; }
+    public bool PortMapped { get; init; }
 }
 
 // ExpectedGameVersion is Milan:ExpectedGameVersion when the search's version differs from it,
@@ -204,8 +222,10 @@ public sealed record JoinReservation
     public required string TraversalKey { get; init; }
 }
 
-// Joiner-reported once its game socket exists, so the host can also try the LAN path.
-public sealed record JoinerCandidatesRequest(int GamePort, IReadOnlyList<string>? LanAddresses = null);
+// Joiner-reported once its game socket exists, so the host can also try the LAN path. Sent
+// again when the joiner learns its NAT mapping or its router's forwarded port.
+public sealed record JoinerCandidatesRequest(int GamePort, IReadOnlyList<string>? LanAddresses = null,
+    NatMapping? NatMapping = null, int? MappedPort = null);
 
 // Long-poll results carry the lobby's event version; pass it back as "after" to wait
 // for the next change.
@@ -268,6 +288,8 @@ public sealed record ServerInfo
     public required int MaxPlayersCeiling { get; init; }
     public required int LongPollSeconds { get; init; }
     public required int UdpPort { get; init; }
+    // Second UDP discovery port for the NAT mapping test, 0 if off
+    public int NatTestPort { get; init; }
     // How often a game in no lobby and no search reports presence; 0 means do not.
     public int PresenceSeconds { get; init; }
     // Milan:ExpectedGameVersion, when set. Setting outdated makes it compare the versions

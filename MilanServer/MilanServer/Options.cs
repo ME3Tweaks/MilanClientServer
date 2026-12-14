@@ -55,6 +55,9 @@ public sealed class MilanServerOptions
     // 0 binds an ephemeral port (for tests). Behind port mapping, map it 1:1 because
     // clients learn this port from /v1/info.
     public int UdpPort { get; set; } = 5081;
+    // A second discovery port used byclients to compare what both ports see to tell if they're behind a symmetric NAT
+    public bool NatTestEnabled { get; set; } = true;
+    public int NatTestPort { get; set; } = 5082;
     public int DiscoveryMinIntervalMilliseconds { get; set; } = 200;
     // Server-side ceiling only. It is not evidence that LMP supports this many players.
     public int MaxPlayersCeiling { get; set; } = 16;
@@ -333,6 +336,15 @@ public sealed class MilanServerOptionsValidator : IValidateOptions<MilanServerOp
         if (options.UdpPort is < 0 or > 65535)
         {
             errors.Add("UdpPort must be between 0 and 65535.");
+        }
+
+        if (options.NatTestPort is < 0 or > 65535)
+        {
+            errors.Add("NatTestPort must be between 0 and 65535.");
+        }
+        else if (options.UdpEnabled && options.NatTestEnabled && options.UdpPort != 0 && options.NatTestPort == options.UdpPort)
+        {
+            errors.Add("NatTestPort must differ from UdpPort.");
         }
 
         if (options.DiscoveryMinIntervalMilliseconds < 0)

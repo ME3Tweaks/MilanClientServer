@@ -155,6 +155,8 @@ sealed record SavedMember
     public required string? PublicAddress { get; init; }
     public required DateTimeOffset JoinedAt { get; init; }
     public required DateTimeOffset SettledAt { get; init; }
+    public NatMapping? NatMapping { get; init; }
+    public bool PortMapped { get; init; }
 }
 
 sealed record SavedReservation
@@ -172,6 +174,8 @@ sealed record SavedReservation
     public required string? ObservedEndpoint { get; init; }
     public required int? GamePort { get; init; }
     public required IReadOnlyList<string> LanAddresses { get; init; }
+    public NatMapping? NatMapping { get; init; }
+    public int? MappedPort { get; init; }
 }
 
 sealed record SavedUdpTicket(UInt128 Id, byte[] Secret, ulong LastSequence);

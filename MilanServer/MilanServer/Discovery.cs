@@ -25,6 +25,8 @@ namespace MilanServer;
 // The server answers only authenticated requests whose sequence is higher than any
 // accepted before for that ticket, and at most once per DiscoveryMinIntervalMilliseconds.
 // Anything else is dropped without a reply.
+//
+// The NAT test port answers the same requests with its own sequence and interval per ticket
 public static class DiscoveryPacket
 {
     public const int RequestLength = 64;
@@ -120,10 +122,17 @@ public static class DiscoveryPacket
     }
 }
 
-// The UDP port actually bound, for /v1/info. Zero when discovery is disabled.
+// The UDP ports actually bound, for /v1/info. Zero when discovery or the NAT test is disabled.
 public sealed class DiscoveryEndpoint
 {
     public int Port { get; set; }
+    public int NatTestPort { get; set; }
+}
+
+public enum DiscoveryPort
+{
+    Primary,
+    NatTest
 }
 
 // IPv4 only, matching the UE3 UTcpNetDriver socket.
@@ -137,29 +146,56 @@ public sealed class UdpDiscoveryService(
     const int SIO_UDP_CONNRESET = -1744830452;
 
     Socket? _socket;
+    Socket? _natTestSocket;
 
     // Binds before the host finishes starting, so a port conflict fails startup.
     public override Task StartAsync(CancellationToken cancellationToken)
     {
-        if (options.Value.UdpEnabled)
+        MilanServerOptions o = options.Value;
+        if (o.UdpEnabled)
         {
-            _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            if (OperatingSystem.IsWindows())
-            {
-                _socket.IOControl(SIO_UDP_CONNRESET, [0, 0, 0, 0], null);
-            }
-
-            _socket.Bind(new IPEndPoint(IPAddress.Any, options.Value.UdpPort));
+            _socket = Bind(o.UdpPort);
             endpoint.Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
             logger.LogInformation("UDP endpoint discovery listening on port {Port}.", endpoint.Port);
+
+            if (o.NatTestEnabled)
+            {
+                _natTestSocket = Bind(o.UdpPort == 0 ? 0 : o.NatTestPort);
+                endpoint.NatTestPort = ((IPEndPoint)_natTestSocket.LocalEndPoint!).Port;
+                logger.LogInformation("UDP NAT test listening on port {Port}.", endpoint.NatTestPort);
+            }
         }
 
         return base.StartAsync(cancellationToken);
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    static Socket Bind(int port)
     {
-        if (_socket is null)
+        Socket socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                socket.IOControl(SIO_UDP_CONNRESET, [0, 0, 0, 0], null);
+            }
+
+            socket.Bind(new IPEndPoint(IPAddress.Any, port));
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(ServeAsync(_socket, DiscoveryPort.Primary, stoppingToken),
+            ServeAsync(_natTestSocket, DiscoveryPort.NatTest, stoppingToken));
+
+    async Task ServeAsync(Socket? socket, DiscoveryPort port, CancellationToken stoppingToken)
+    {
+        if (socket is null)
         {
             return;
         }
@@ -173,7 +209,7 @@ public sealed class UdpDiscoveryService(
             SocketReceiveFromResult received;
             try
             {
-                received = await _socket.ReceiveFromAsync(receiveBuffer, SocketFlags.None, anyRemote, stoppingToken);
+                received = await socket.ReceiveFromAsync(receiveBuffer, SocketFlags.None, anyRemote, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -181,12 +217,12 @@ public sealed class UdpDiscoveryService(
             }
             catch (SocketException ex)
             {
-                logger.LogDebug(ex, "UDP receive failed.");
+                logger.LogDebug(ex, "UDP receive failed on the {Port} port.", port);
                 continue;
             }
 
             int length = store.HandleDiscovery(receiveBuffer.AsSpan(0, received.ReceivedBytes),
-                (IPEndPoint)received.RemoteEndPoint, sendBuffer);
+                (IPEndPoint)received.RemoteEndPoint, sendBuffer, port);
             if (length == 0)
             {
                 continue;
@@ -194,11 +230,15 @@ public sealed class UdpDiscoveryService(
 
             try
             {
-                await _socket.SendToAsync(sendBuffer.AsMemory(0, length), SocketFlags.None, received.RemoteEndPoint, stoppingToken);
+                await socket.SendToAsync(sendBuffer.AsMemory(0, length), SocketFlags.None, received.RemoteEndPoint, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
             }
             catch (SocketException ex)
             {
-                logger.LogDebug(ex, "UDP send failed.");
+                logger.LogDebug(ex, "UDP send failed on the {Port} port.", port);
             }
         }
     }
@@ -206,6 +246,7 @@ public sealed class UdpDiscoveryService(
     public override void Dispose()
     {
         _socket?.Dispose();
+        _natTestSocket?.Dispose();
         base.Dispose();
     }
 }

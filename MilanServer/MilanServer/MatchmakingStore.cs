@@ -333,6 +333,11 @@ public sealed class MatchmakingStore
             return Failures.Invalid("Excluded lobby IDs must be valid 22-character lobby IDs.");
         }
 
+        if (ValidateNat(request.NatMapping, null) is { } natFailure)
+        {
+            return natFailure;
+        }
+
         DateTimeOffset now = _time.GetUtcNow();
         string sourceKey = NetworkAddresses.AccountingKey(source);
         string searchKey = Secrets.NewKey();
@@ -486,7 +491,7 @@ public sealed class MatchmakingStore
 
         Lobby? best = null;
         LobbyReachability bestReachability = LobbyReachability.Unknown;
-        (int, int, int, int, int, int, DateTimeOffset, long) bestRank = default;
+        (int, int, int, int, int, int, int, DateTimeOffset, long) bestRank = default;
         foreach (Lobby lobby in _lobbies.Values)
         {
             if (!IsSearchCandidate(lobby, search, stage, now))
@@ -500,7 +505,7 @@ public sealed class MatchmakingStore
                 continue;
             }
 
-            (int, int, int, int, int, int, DateTimeOffset, long) rank = Rank(lobby, search.Request, reachability, now);
+            (int, int, int, int, int, int, int, DateTimeOffset, long) rank = Rank(lobby, search.Request, reachability, now);
             if (best is null || rank.CompareTo(bestRank) < 0)
             {
                 best = lobby;
@@ -562,7 +567,33 @@ public sealed class MatchmakingStore
             && lobby.GameVersion == request.GameVersion
             && !search.Excluded.Contains(lobby.Id)
             && Occupancy(lobby, now) < state.MaxPlayers
-            && !HasLeftRecently(lobby, search.Player, now);
+            && !HasLeftRecently(lobby, search.Player, now)
+            && NatRisk(lobby, request) is not null;
+    }
+
+    /// <summary>
+    /// How likely a direct connection between client and host is to fail, using lobby's known state and request mappings.
+    /// </summary>
+    /// <param name="lobby"></param>
+    /// <param name="request"></param>
+    /// <returns></returns>
+    static int? NatRisk(Lobby lobby, SearchRequest request)
+    {
+        LobbySnapshot state = lobby.State;
+        if (state.MappedPort is not null)
+        {
+            // We're good
+            return 0;
+        }
+
+        bool host = state.NatMapping == NatMapping.Dependent;
+        bool player = request.NatMapping == NatMapping.Dependent;
+        if (host && player)
+        {
+            // Not so good
+            return request.PortMapped ? 2 : null;
+        }
+        return host || player ? 1 : 0;
     }
 
     /// <summary>
@@ -631,11 +662,12 @@ public sealed class MatchmakingStore
         return mapMatches && enemyMatches;
     }
 
-    // Lower sorts first: lobbies players could not connect to last, then lobbies the joiner would
+    // Lower sorts first: lobbies players could not connect to last, then hosts whose NAT is less
+    // likely to let this player in (see NatRisk), then lobbies the joiner would
     // push past PreferredPartySize (further past sorts later), lobbies before matches in progress, closer matches to the
     // player's original filters, a lobby someone has joined before one nobody has, earlier waves,
     // and then the lobby that has waited longest
-    (int Demoted, int PartyOverflow, int InProgress, int NegativeSpecificity, int Unproven, int Wave, DateTimeOffset WaitingSince, long Sequence) Rank(Lobby lobby, SearchRequest request, LobbyReachability reachability, DateTimeOffset now)
+    (int Demoted, int NatRisk, int PartyOverflow, int InProgress, int NegativeSpecificity, int Unproven, int Wave, DateTimeOffset WaitingSince, long Sequence) Rank(Lobby lobby, SearchRequest request, LobbyReachability reachability, DateTimeOffset now)
     {
         LobbySnapshot state = lobby.State;
         int specificity = 0;
@@ -657,7 +689,7 @@ public sealed class MatchmakingStore
             _ => 0,
         };
         int unproven = enabled && reachability != LobbyReachability.Proven ? 1 : 0;
-        return (demoted, PartyOverflow(lobby, now), state.Phase == MatchPhase.Lobby ? 0 : 1, -specificity, unproven, state.WaveNumber, lobby.WaitingSince, lobby.Sequence);
+        return (demoted, NatRisk(lobby, request) ?? 3, PartyOverflow(lobby, now), state.Phase == MatchPhase.Lobby ? 0 : 1, -specificity, unproven, state.WaveNumber, lobby.WaitingSince, lobby.Sequence);
     }
 
     // Lobbies with more slots than MaxSearchLobbySize are reachable by invite only.
@@ -798,18 +830,32 @@ public sealed class MatchmakingStore
             return lanFailure;
         }
 
+        if (ValidateNat(request.NatMapping, request.MappedPort) is { } natFailure)
+        {
+            return natFailure;
+        }
+
         DateTimeOffset now = _time.GetUtcNow();
         lock (_lock)
         {
             if (!TryGetReservation(reservationId, joinKey, now, out Reservation? reservation))
             {
-                return TryGetActiveMember(reservationId, joinKey, now, out _) ? null : Failures.ReservationNotFound;
+                // A member keeps reporting what it learns, for host elections.
+                if (TryGetActiveMember(reservationId, joinKey, now, out Member? member))
+                {
+                    member.NatMapping = request.NatMapping;
+                    member.PortMapped = request.MappedPort is not null;
+                    return null;
+                }
+                return Failures.ReservationNotFound;
             }
 
-            if (reservation.GamePort != request.GamePort || !reservation.LanAddresses.SequenceEqual(lanAddresses))
+            reservation.NatMapping = request.NatMapping;
+            if (reservation.GamePort != request.GamePort || !reservation.LanAddresses.SequenceEqual(lanAddresses) || reservation.MappedPort != request.MappedPort)
             {
                 reservation.GamePort = request.GamePort;
                 reservation.LanAddresses = lanAddresses;
+                reservation.MappedPort = request.MappedPort;
                 SignalLocked(reservation.Lobby);
             }
             return null;
@@ -937,6 +983,10 @@ public sealed class MatchmakingStore
             if (reservation.ObservedEndpoint is { } observed)
             {
                 candidates.Add(new EndpointCandidate(observed.Address.ToString(), observed.Port, CandidateKind.PublicObserved));
+                if (reservation.MappedPort is int mapped && mapped != observed.Port)
+                {
+                    candidates.Add(new EndpointCandidate(observed.Address.ToString(), mapped, CandidateKind.PublicMapped));
+                }
             }
 
             if (reservation.GamePort is int port && CanShareLanCandidates(lobby, reservation))
@@ -1221,6 +1271,13 @@ public sealed class MatchmakingStore
         }
     }
 
+    /// <summary>
+    /// 0 for a forwarded port or a NAT that keeps one public port, 1 when unknown, 2 for a symmetric NAT
+    /// </summary>
+    /// <param name="member"></param>
+    /// <returns></returns>
+    static int HostingRisk(Member member) => member.PortMapped || member.NatMapping == NatMapping.Independent ? 0 : member.NatMapping == NatMapping.Dependent ? 2 : 1;
+
     // Member records stay small: no ticket and no candidates.
     Member AdmitMemberLocked(Reservation reservation)
     {
@@ -1234,6 +1291,8 @@ public sealed class MatchmakingStore
             Install = reservation.Install,
             PublicAddress = reservation.ObservedEndpoint?.Address ?? reservation.PublicAddress,
             JoinedAt = reservation.JoinedAt ?? _time.GetUtcNow(),
+            NatMapping = reservation.NatMapping,
+            PortMapped = reservation.MappedPort is not null,
         };
         RemoveReservationLocked(reservation);
 
@@ -1339,14 +1398,15 @@ public sealed class MatchmakingStore
         }
     }
 
-    // Picks the new host among the members that reported: one that can host, then the one
-    // that joined first. Members that did not report are gone, and so are reservations that
-    // were heading to the old host.
+    // Picks the new host among the members that reported: one that can host, then one whose NAT
+    // lets others in most easily, then the one that joined first. Members that did not report are
+    // gone, and so are reservations that were heading to the old host.
     void ElectLocked(Lobby lobby, DateTimeOffset now)
     {
         List<Member> reporters = [.. lobby.Members
             .Where(m => m.ReportedLostAt is not null)
             .OrderByDescending(m => m.CanHost)
+            .ThenBy(HostingRisk)
             .ThenBy(m => m.JoinedAt)
             .ThenBy(m => m.Id, StringComparer.Ordinal)];
         foreach (Member silent in lobby.Members.Except(reporters).ToList())
@@ -1438,8 +1498,9 @@ public sealed class MatchmakingStore
 
     #region UDP endpoint discovery
 
-    // Returns the response length to send back, or 0 to drop the datagram silently.
-    public int HandleDiscovery(ReadOnlySpan<byte> packet, IPEndPoint source, Span<byte> response)
+    // Returns the response length to send back, or 0 to drop the datagram silently. The NAT test
+    // port only answers: the endpoint it sees is for the client to compare, not a candidate.
+    public int HandleDiscovery(ReadOnlySpan<byte> packet, IPEndPoint source, Span<byte> response, DiscoveryPort port = DiscoveryPort.Primary)
     {
         if (!DiscoveryPacket.TryReadRequest(packet, out DiscoveryPacket.BindingRequest request)
             || NetworkAddresses.PublicIPv4(source.Address) is not { } sourceAddress)
@@ -1457,7 +1518,7 @@ public sealed class MatchmakingStore
         UdpTicketRecord? ticket;
         lock (_lock)
         {
-            if (!_udpTickets.TryGetValue(request.TicketId, out ticket) || !CanAcceptDiscovery(ticket, request.Sequence, now))
+            if (!_udpTickets.TryGetValue(request.TicketId, out ticket) || !CanAcceptDiscovery(ticket, request.Sequence, now, port))
             {
                 return 0;
             }
@@ -1473,36 +1534,48 @@ public sealed class MatchmakingStore
         {
             now = _time.GetUtcNow();
             if (!_udpTickets.TryGetValue(request.TicketId, out UdpTicketRecord? current) || current != ticket
-                || !CanAcceptDiscovery(ticket, request.Sequence, now))
+                || !CanAcceptDiscovery(ticket, request.Sequence, now, port))
             {
                 return 0;
             }
 
-            ticket.LastSequence = request.Sequence;
-            ticket.LastAcceptedAt = now;
-
-            if (ticket.Reservation is { } reservation)
+            if (port == DiscoveryPort.NatTest)
             {
-                if (!observed.Equals(reservation.ObservedEndpoint))
-                {
-                    reservation.ObservedEndpoint = observed;
-                    SignalLocked(ticket.Lobby);
-                }
+                ticket.NatTestLastSequence = request.Sequence;
+                ticket.NatTestLastAcceptedAt = now;
             }
-            else if (!observed.Equals(ticket.Lobby.ObservedEndpoint))
+            else
             {
-                ticket.Lobby.ObservedEndpoint = observed;
-                SignalLocked(ticket.Lobby);
+                ticket.LastSequence = request.Sequence;
+                ticket.LastAcceptedAt = now;
+                RecordObservedLocked(ticket, observed);
             }
-
         }
         DiscoveryPacket.WriteResponse(response, request.TicketId, request.Sequence, observed, ticket.Secret);
         return DiscoveryPacket.ResponseLength;
     }
 
-    bool CanAcceptDiscovery(UdpTicketRecord ticket, ulong sequence, DateTimeOffset now) =>
-        sequence > ticket.LastSequence
-        && now - ticket.LastAcceptedAt >= TimeSpan.FromMilliseconds(_options.DiscoveryMinIntervalMilliseconds)
+    void RecordObservedLocked(UdpTicketRecord ticket, IPEndPoint observed)
+    {
+        if (ticket.Reservation is { } reservation)
+        {
+            if (!observed.Equals(reservation.ObservedEndpoint))
+            {
+                reservation.ObservedEndpoint = observed;
+                SignalLocked(ticket.Lobby);
+            }
+        }
+        else if (!observed.Equals(ticket.Lobby.ObservedEndpoint))
+        {
+            ticket.Lobby.ObservedEndpoint = observed;
+            SignalLocked(ticket.Lobby);
+        }
+    }
+
+    bool CanAcceptDiscovery(UdpTicketRecord ticket, ulong sequence, DateTimeOffset now, DiscoveryPort port) =>
+        sequence > (port == DiscoveryPort.NatTest ? ticket.NatTestLastSequence : ticket.LastSequence)
+        && now - (port == DiscoveryPort.NatTest ? ticket.NatTestLastAcceptedAt : ticket.LastAcceptedAt)
+            >= TimeSpan.FromMilliseconds(_options.DiscoveryMinIntervalMilliseconds)
         && !ticket.Lobby.Removed && ticket.Lobby.ExpiresAt > now
         && (ticket.Reservation is null || ticket.Reservation.ExpiresAt > now);
 
@@ -1580,8 +1653,8 @@ public sealed class MatchmakingStore
         };
     }
 
-    // Observed mapping first, then the unverified forward guess if it differs, then LAN.
-    // None while the lobby changes hosts: until the new host reports, they are the old one's.
+    // Observed mapping first, then the router's forward and the unverified forward guess if they
+    // differ, then LAN. None while the lobby changes hosts: until the new host reports, they are the old one's.
     static List<EndpointCandidate> HostCandidates(Lobby lobby, Reservation reservation)
         => HostCandidates(lobby, reservation.ObservedEndpoint?.Address ?? reservation.PublicAddress);
 
@@ -1594,13 +1667,20 @@ public sealed class MatchmakingStore
             return candidates;
         }
 
+        int? mappedPort = null;
         if (lobby.ObservedEndpoint is { } observed)
         {
             candidates.Add(new EndpointCandidate(observed.Address.ToString(), observed.Port, CandidateKind.PublicObserved));
+            if (state.MappedPort is int mapped && mapped != observed.Port)
+            {
+                mappedPort = mapped;
+                candidates.Add(new EndpointCandidate(observed.Address.ToString(), mapped, CandidateKind.PublicMapped));
+            }
         }
 
         if (lobby.PublicAddress is not null
-            && !(lobby.PublicAddress.Equals(lobby.ObservedEndpoint?.Address) && state.GamePort == lobby.ObservedEndpoint.Port))
+            && !(lobby.PublicAddress.Equals(lobby.ObservedEndpoint?.Address)
+                && (state.GamePort == lobby.ObservedEndpoint.Port || state.GamePort == mappedPort)))
         {
             candidates.Add(new EndpointCandidate(lobby.PublicAddress.ToString(), state.GamePort, CandidateKind.PublicReported));
         }
@@ -2426,6 +2506,8 @@ public sealed class MatchmakingStore
             ObservedEndpoint = reservation.ObservedEndpoint?.ToString(),
             GamePort = reservation.GamePort,
             LanAddresses = [.. reservation.LanAddresses],
+            NatMapping = reservation.NatMapping,
+            MappedPort = reservation.MappedPort,
         };
     }
 
@@ -2440,6 +2522,8 @@ public sealed class MatchmakingStore
             PublicAddress = member.PublicAddress?.ToString(),
             JoinedAt = member.JoinedAt,
             SettledAt = member.SettledAt,
+            NatMapping = member.NatMapping,
+            PortMapped = member.PortMapped,
         };
     }
 
@@ -2541,6 +2625,8 @@ public sealed class MatchmakingStore
                     ObservedEndpoint = Endpoint(r.ObservedEndpoint),
                     GamePort = r.GamePort,
                     LanAddresses = [.. r.LanAddresses],
+                    NatMapping = r.NatMapping,
+                    MappedPort = r.MappedPort,
                 };
                 if (r.UdpTicket is { } ticket)
                 {
@@ -2563,6 +2649,8 @@ public sealed class MatchmakingStore
             JoinedAt = Shift(m.JoinedAt),
             Outcome = outcome,
             SettledAt = Shift(m.SettledAt),
+            NatMapping = m.NatMapping,
+            PortMapped = m.PortMapped,
         };
 
         int count = 0;
@@ -2877,6 +2965,11 @@ public sealed class MatchmakingStore
             return Failures.Invalid("Phase is not a known match phase.");
         }
 
+        if (ValidateNat(state.NatMapping, state.MappedPort) is { } natFailure)
+        {
+            return natFailure;
+        }
+
         if (ValidateLanAddresses(state.LanAddresses, out List<string> lanAddresses) is { } lanFailure)
         {
             return lanFailure;
@@ -2891,6 +2984,20 @@ public sealed class MatchmakingStore
         }
 
         normalized = state with { LanAddresses = lanAddresses, MemberIds = ids.Order(StringComparer.Ordinal).ToList() };
+        return null;
+    }
+
+    static Failure? ValidateNat(NatMapping? mapping, int? mappedPort)
+    {
+        if (mapping is { } value && !Enum.IsDefined(value))
+        {
+            return Failures.Invalid("NatMapping is not a known NAT mapping.");
+        }
+
+        if (mappedPort is < 1 or > 65535)
+        {
+            return Failures.Invalid("MappedPort must be between 1 and 65535.");
+        }
         return null;
     }
 
@@ -3038,6 +3145,8 @@ public sealed class MatchmakingStore
         public bool CanHost { get; set; }
         public MigrationState? Outcome { get; set; }
         public DateTimeOffset SettledAt { get; set; }
+        public NatMapping? NatMapping { get; set; }
+        public bool PortMapped { get; set; }
         public HostHandoff? Handoff { get; set; }
         public JoinReservation? Reservation { get; set; }
     }
@@ -3061,6 +3170,8 @@ public sealed class MatchmakingStore
         public IPEndPoint? ObservedEndpoint { get; set; }
         public int? GamePort { get; set; }
         public List<string> LanAddresses { get; set; } = [];
+        public NatMapping? NatMapping { get; set; }
+        public int? MappedPort { get; set; }
     }
 
     // The secret stays in plain form because the server must compute HMACs with it.
@@ -3071,6 +3182,8 @@ public sealed class MatchmakingStore
         public required Reservation? Reservation { get; init; }
         public ulong LastSequence { get; set; }
         public DateTimeOffset LastAcceptedAt { get; set; } = DateTimeOffset.MinValue;
+        public ulong NatTestLastSequence { get; set; }
+        public DateTimeOffset NatTestLastAcceptedAt { get; set; } = DateTimeOffset.MinValue;
     }
 
     sealed class PresenceRecord

@@ -62,6 +62,7 @@ public static class Api
                 MaxPlayersCeiling = o.MaxPlayersCeiling,
                 LongPollSeconds = o.LongPollSeconds,
                 UdpPort = discovery.Port,
+                NatTestPort = discovery.NatTestPort,
                 PresenceSeconds = o.Stats.Presence ? o.Stats.PresenceSeconds : 0,
                 LatestGameVersion = latest,
                 Outdated = outdated,
