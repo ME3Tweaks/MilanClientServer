@@ -2,6 +2,7 @@
 #include "Components/CImgui.hpp"
 #include "Engine/Hooks.hpp"
 #include "Engine/Intercept.hpp"
+#include "Engine/EnemyLocationInterpFix.hpp"
 #include "Engine/GuiMovieGuard.hpp"
 #include "Engine/InputActionGroup.hpp"
 #include "Engine/InputPromptFix.hpp"
@@ -53,6 +54,7 @@ void CGlobals::UninstallSomeHooks(::LESDK::Initializer& Context)
 {
     GuiMovieGuard::Uninstall(Context);
     SharedShaderGuard::Uninstall(Context);
+    EnemyLocationInterpFix::Uninstall(Context);
     AchievementCache::Uninstall(Context);
     InputActionGroup::Uninstall(Context);
     InputPromptFix::Uninstall(Context);
@@ -138,6 +140,7 @@ void CGlobals::InitGlobals(::LESDK::Initializer& Context)
     GuiMovieGuard::Initialize(Context);
     WeaponMuzzleLightGuard::Initialize(Context);
     SharedShaderGuard::Initialize(Context);
+    EnemyLocationInterpFix::Initialize(Context);
     // Never uninstalled, so shutdown profile saves stay blocked too.
     AchievementGuard::Initialize(Context);
     AchievementCache::Initialize(Context);
