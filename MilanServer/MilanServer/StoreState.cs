@@ -142,6 +142,7 @@ sealed record SavedLobby
     public required IReadOnlyList<SavedReservation> Reservations { get; init; }
     public string? HostInstall { get; init; }
     public IReadOnlyList<SavedDeparture> Departures { get; init; } = [];
+    public DateTimeOffset? InProgressSince { get; init; }
 }
 
 sealed record SavedDeparture(string? MemberId, string? Install, string SourceKey, DateTimeOffset At, bool Kicked);

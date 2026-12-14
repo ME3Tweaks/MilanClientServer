@@ -230,6 +230,17 @@ namespace
         }
         return false;
     }
+
+    // Where @p Object keeps its property @p Name of type @p Type, or null; for classes the SDK lacks or Milan overrides.
+    void const* FindPropertyValue(UObject const* const Object, SFXName const& Name, UClass const* const Type)
+    {
+        for (UProperty* Property = Object != nullptr ? Object->Class->PropertyLink : nullptr; Property != nullptr; Property = Property->PropertyLinkNext)
+        {
+            if (Property->Name == Name && Property->Class == Type)
+                return reinterpret_cast<BYTE const*>(Object) + Property->Offset;
+        }
+        return nullptr;
+    }
 }
 
 
@@ -1291,7 +1302,24 @@ namespace
         }
     }
 
-    // Wave progress is not read yet; an in-progress match reports wave 0.
+    // The wave players see (SFXWaveCoordinator_HordeOperation.CurrentWaveNumber + 1), or 0 before the match's wave
+    // coordinator exists, which leaves the matchmaker to estimate it. Capped at the matchmaker's limit.
+    int HostWaveNumber()
+    {
+        static SFXName const k_waveCoordinator{ L"WaveCoordinator", 0 };
+        static SFXName const k_currentWaveNumber{ L"CurrentWaveNumber", 0 };
+        constexpr int k_maxWaveNumber = 10'000;
+        UEngine* const Engine = (GEngine != nullptr) ? *GEngine : nullptr;
+        AWorldInfo* const WorldInfo = Engine != nullptr ? Engine->GetCurrentWorldInfo() : nullptr;
+        UObject* const* const Coordinator = WorldInfo != nullptr
+            ? static_cast<UObject* const*>(FindPropertyValue(WorldInfo->GRI, k_waveCoordinator, UObjectProperty::StaticClass()))
+            : nullptr;
+        int const* const Wave = Coordinator != nullptr
+            ? static_cast<int const*>(FindPropertyValue(*Coordinator, k_currentWaveNumber, UIntProperty::StaticClass()))
+            : nullptr;
+        return Wave != nullptr ? std::clamp(*Wave, 0, k_maxWaveNumber - 1) + 1 : 0;
+    }
+
     json BuildLobbyState(MatchmakingState const& S)
     {
         HostedSettings const& H = S.Hosted;
@@ -1307,7 +1335,7 @@ namespace
             { "playerCount", std::min(MaxPlayers, 1 + ConnectedClientCount()) },
             { "maxPlayers", MaxPlayers },
             { "phase", InLobby ? "Lobby" : "InProgress" },
-            { "waveNumber", 0 },
+            { "waveNumber", InLobby ? 0 : HostWaveNumber() },
             { "gamePort", S.LocalPort },
             { "lanAddresses", S.LanAddresses },
             { "memberIds", json::array() },
@@ -2814,12 +2842,8 @@ namespace
         AGameReplicationInfo const* const GRI = WorldInfo != nullptr ? WorldInfo->GRI : nullptr;
         if (GRI == nullptr || !IsInstanceOf(GRI, k_lobbyGri))
             return 0;
-        for (UProperty* Property = GRI->Class->PropertyLink; Property != nullptr; Property = Property->PropertyLinkNext)
-        {
-            if (Property->Name == k_numPlayerSlots && Property->Class == UIntProperty::StaticClass())
-                return *reinterpret_cast<int const*>(reinterpret_cast<BYTE const*>(GRI) + Property->Offset);
-        }
-        return 0;
+        int const* const Slots = static_cast<int const*>(FindPropertyValue(GRI, k_numPlayerSlots, UIntProperty::StaticClass()));
+        return Slots != nullptr ? *Slots : 0;
     }
 
     // The function a script call on @p Object would run: the most derived one with that name.

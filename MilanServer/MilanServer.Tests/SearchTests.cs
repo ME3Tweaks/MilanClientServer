@@ -135,6 +135,7 @@ public sealed class SearchTests : StoreTestBase
     [Fact]
     public void InProgressMatches_WaitWhileAnyLobbyIsOpen()
     {
+        Store.InProgressRoll = () => 1;
         CreateLobbyResponse match = Host(State(phase: MatchPhase.InProgress, wave: 2));
         Host(State(map: 6), from: OtherJoinerIp);
 
@@ -151,6 +152,7 @@ public sealed class SearchTests : StoreTestBase
     [Fact]
     public void Ranking_PrefersLobbiesThenEarlierWaves()
     {
+        Store.InProgressRoll = () => 1;
         // Nothing is open when the search starts, so matches in progress qualify at once.
         CreateSearchResponse search = StartSearch();
         Host(State(phase: MatchPhase.InProgress, wave: 2));
@@ -187,6 +189,83 @@ public sealed class SearchTests : StoreTestBase
         Report(veteran, State(3));
 
         Assert.Equal(newcomer.LobbyId, StartSearch(from: OtherJoinerIp).Status.Reservation?.Lobby.LobbyId);
+    }
+
+    // Wave 1 gets 33%, and each wave after takes 7 points off: 26, 19, 12, 5, then none from wave 6.
+    [Theory]
+    [InlineData(1, 0.32, true)]
+    [InlineData(1, 0.33, false)]
+    [InlineData(2, 0.25, true)]
+    [InlineData(2, 0.27, false)]
+    [InlineData(5, 0.04, true)]
+    [InlineData(5, 0.06, false)]
+    [InlineData(6, 0.0, false)]
+    public void InProgressRoll_ChanceDropsSevenPointsAWave(int wave, double roll, bool inProgress)
+    {
+        // The open lobby has waited longest and makes matches in progress wait, so it wins unless the roll does.
+        CreateLobbyResponse lobby = Host();
+        Advance(5);
+        CreateLobbyResponse match = Host(State(players: 2, phase: MatchPhase.InProgress, wave: wave), from: OtherJoinerIp);
+
+        Store.InProgressRoll = () => roll;
+        Assert.Equal(inProgress ? match.LobbyId : lobby.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
+    }
+
+    [Theory]
+    [InlineData(1, 4, 0.32, true)]
+    [InlineData(3, 4, 0.16, true)]
+    [InlineData(3, 4, 0.17, false)]
+    [InlineData(4, 8, 0.0, false)]
+    public void InProgressRoll_ChanceIsHalvedAtThreePlayers_AndGoneAtFour(int players, int maxPlayers, double roll, bool inProgress)
+    {
+        CreateLobbyResponse lobby = Host();
+        Advance(5);
+        CreateLobbyResponse match = Host(State(players: players, maxPlayers: maxPlayers, phase: MatchPhase.InProgress, wave: 1), from: OtherJoinerIp);
+
+        Store.InProgressRoll = () => roll;
+        Assert.Equal(inProgress ? match.LobbyId : lobby.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
+    }
+
+    [Fact]
+    public void InProgressRoll_FillsTheEmptiestMatchFirst()
+    {
+        Host(State(players: 2, phase: MatchPhase.InProgress, wave: 1));
+        Advance(5);
+        CreateLobbyResponse emptier = Host(State(players: 1, phase: MatchPhase.InProgress, wave: 1), from: OtherJoinerIp);
+
+        Store.InProgressRoll = () => 0;
+        Assert.Equal(emptier.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
+    }
+
+    // With a wave every 10 s, 39 s in is wave 4 (12%) and 40 s in is wave 5 (5%).
+    [Theory]
+    [InlineData(39, true)]
+    [InlineData(40, false)]
+    public void InProgressRoll_EstimatesTheWave_WhenTheHostDoesNotReportIt(int seconds, bool inProgress)
+    {
+        Options.EstimatedWaveSeconds = 10;
+        CreateLobbyResponse lobby = Host();
+        CreateLobbyResponse match = Host(State(players: 2), from: OtherJoinerIp);
+        Report(match, State(2, players: 2, phase: MatchPhase.InProgress));
+
+        Advance(seconds);
+        Store.InProgressRoll = () => 0.10;
+        Assert.Equal(inProgress ? match.LobbyId : lobby.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
+    }
+
+    [Fact]
+    public void InProgressRoll_IsDrawnOncePerSearch()
+    {
+        int draws = 0;
+        Store.InProgressRoll = () => draws++ == 0 ? 0.5 : 0;
+        // The open lobby's map does not fit yet, but it still makes matches in progress wait.
+        Host(State(map: 6));
+        Host(State(players: 2, phase: MatchPhase.InProgress, wave: 1), from: OtherJoinerIp);
+
+        CreateSearchResponse search = StartSearch(map: 5);
+        Advance(Options.InProgressAfterSeconds - 1);
+        Assert.Equal(SearchState.Searching, Poll(search).State);
+        Assert.Equal(1, draws);
     }
 
     [Fact]

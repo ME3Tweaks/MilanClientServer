@@ -80,6 +80,9 @@ public sealed class MatchmakingStore
     long _joinsFailed;
     long _blockedVersionRequests;
 
+    // Each search's in-progress roll - reassigned by tests
+    internal Func<double> InProgressRoll { get; set; } = Random.Shared.NextDouble;
+
     public MatchmakingStore(IOptions<MilanServerOptions> options, TimeProvider time, ILogger<MatchmakingStore> logger,
         ServerNotice? notice = null, GalaxySettings? galaxy = null)
     {
@@ -149,6 +152,7 @@ public sealed class MatchmakingStore
                 InviteCode = NewUniqueInviteCode(),
                 State = state,
                 WaitingSince = now,
+                InProgressSince = state.Phase == MatchPhase.InProgress ? now : null,
                 PublicAddress = NetworkAddresses.PublicIPv4(source),
                 ExpiresAt = now.AddSeconds(_options.LobbyLeaseSeconds),
             };
@@ -215,6 +219,10 @@ public sealed class MatchmakingStore
                 if (state.Phase == MatchPhase.Lobby && lobby.State.Phase != MatchPhase.Lobby)
                 {
                     lobby.WaitingSince = now;
+                }
+                if (state.Phase == MatchPhase.InProgress && lobby.State.Phase != MatchPhase.InProgress)
+                {
+                    lobby.InProgressSince = now;
                 }
 
                 if (state.Phase != lobby.State.Phase || state.Joinable != lobby.State.Joinable || state.IsPrivate != lobby.State.IsPrivate)
@@ -369,6 +377,7 @@ public sealed class MatchmakingStore
                 PublicAddress = NetworkAddresses.PublicIPv4(source),
                 CreatedAt = now,
                 Deadline = now.AddSeconds(_options.SearchSeconds),
+                InProgressRoll = InProgressRoll(),
             };
             // With no open lobby at the player's difficulty, matches in progress qualify at
             // once. Otherwise the lobbies get InProgressAfterSeconds first, even if their map
@@ -390,11 +399,12 @@ public sealed class MatchmakingStore
             string current = _notice?.ExpectedGameVersion ?? _options.ExpectedGameVersion;
             string? expectedVersion = current.Length > 0 && current != request.GameVersion ? current : null;
             _logger.LogInformation(
-                "Search {SearchId} started: game version {GameVersion}{VersionNote}, map {MapId}, enemy {EnemyModeId}, difficulty {DifficultyId}, widen {Widen}, expanded lobbies {ExpandedLobbies}; matches in progress {InProgress}.",
+                "Search {SearchId} started: game version {GameVersion}{VersionNote}, map {MapId}, enemy {EnemyModeId}, difficulty {DifficultyId}, widen {Widen}, expanded lobbies {ExpandedLobbies}, matches in progress {InProgress}, in-progress roll {Roll:F2}.",
                 search.Id, request.GameVersion, expectedVersion is null ? "" : $" (server expects {expectedVersion})",
                 request.MapId, request.EnemyModeId, request.DifficultyId, request.Widen,
                 request.ExpandedLobbies switch { true => "included", false => "excluded", null => "not sent" },
-                search.InProgressFrom == now ? "allowed now (no open lobby)" : $"allowed after {_options.InProgressAfterSeconds} s (lobbies open)");
+                search.InProgressFrom == now ? "allowed now (no open lobby)" : $"allowed after {_options.InProgressAfterSeconds} s (lobbies open)",
+                search.InProgressRoll);
 
             Outcome<SearchStatus> status = EvaluateSearchLocked(search, now);
             if (status.Failure is { } failure)
@@ -482,7 +492,7 @@ public sealed class MatchmakingStore
 
         Lobby? best = null;
         LobbyReachability bestReachability = LobbyReachability.Unknown;
-        (int, int, int, int, int, int, DateTimeOffset, long) bestRank = default;
+        (int, int, int, int, int, int, int, DateTimeOffset, long) bestRank = default;
         foreach (Lobby lobby in _lobbies.Values)
         {
             if (!IsSearchCandidate(lobby, search, stage, now))
@@ -496,7 +506,7 @@ public sealed class MatchmakingStore
                 continue;
             }
 
-            (int, int, int, int, int, int, DateTimeOffset, long) rank = Rank(lobby, search.Request, reachability);
+            (int, int, int, int, int, int, int, DateTimeOffset, long) rank = Rank(lobby, search, reachability, now);
             if (best is null || rank.CompareTo(bestRank) < 0)
             {
                 best = lobby;
@@ -515,6 +525,8 @@ public sealed class MatchmakingStore
             return Failures.AddressLimit;
         }
 
+        // Rolled before reservation as it changes match chances
+        bool rolledInProgress = PrefersInProgress(best, search, now);
         JoinReservation reservation = CreateReservationLocked(new NewReservation
         {
             Lobby = best,
@@ -530,6 +542,10 @@ public sealed class MatchmakingStore
         {
             best.LastProbeAt = now;
             _logger.LogInformation("Search {SearchId} matched lobby {LobbyId} at stage {Stage}, player matched to determine if suspect lobby is actually reachable", search.Id, best.Id, stage);
+        }
+        else if (rolledInProgress)
+        {
+            _logger.LogInformation("Search {SearchId} matched lobby {LobbyId} at stage {Stage}, a match in progress on wave {Wave} that the in-progress roll put first.", search.Id, best.Id, stage, WaveOf(best, now));
         }
         else
         {
@@ -633,7 +649,8 @@ public sealed class MatchmakingStore
         LobbySnapshot state = lobby.State;
         SearchRequest request = search.Request;
 
-        if (!IsOpenTo(lobby, search, now) || (state.Phase == MatchPhase.InProgress && now < search.InProgressFrom))
+        // A match the roll put first skips the hold that gives open lobbies the first chance.
+        if (!IsOpenTo(lobby, search, now) || (state.Phase == MatchPhase.InProgress && now < search.InProgressFrom && !PrefersInProgress(lobby, search, now)))
         {
             return false;
         }
@@ -648,12 +665,15 @@ public sealed class MatchmakingStore
     }
 
     // Lower sorts first: lobbies players could not connect to last, then hosts whose NAT is less
-    // likely to let this player in (see NatRisk), lobbies before matches in progress, closer matches to the
-    // player's original filters, a lobby someone has joined before one nobody has, earlier waves,
-    // and then the lobby that has waited longest
-    (int Demoted, int NatRisk, int InProgress, int NegativeSpecificity, int Unproven, int Wave, DateTimeOffset WaitingSince, long Sequence) Rank(Lobby lobby, SearchRequest request, LobbyReachability reachability)
+    // likely to let this player in (see NatRisk), then matches in progress the roll put first (fewest players first),
+    // open lobbies, other matches in progress, closer matches to the player's original filters, a lobby someone
+    // has joined before one nobody has, earlier waves, and then the lobby that has waited longest
+    (int Demoted, int NatRisk, int Phase, int Crew, int NegativeSpecificity, int Unproven, int Wave, DateTimeOffset WaitingSince, long Sequence) Rank(Lobby lobby, Search search, LobbyReachability reachability, DateTimeOffset now)
     {
         LobbySnapshot state = lobby.State;
+        SearchRequest request = search.Request;
+        bool rolled = PrefersInProgress(lobby, search, now);
+        int phase = rolled ? 0 : state.Phase == MatchPhase.Lobby ? 1 : 2;
         int specificity = 0;
         if (request.MapId != GameSettingIds.AnyMap && state.MapId == request.MapId)
         {
@@ -673,8 +693,53 @@ public sealed class MatchmakingStore
             _ => 0,
         };
         int unproven = enabled && reachability != LobbyReachability.Proven ? 1 : 0;
-        return (demoted, NatRisk(lobby, request) ?? 3, state.Phase == MatchPhase.Lobby ? 0 : 1, -specificity, unproven, state.WaveNumber, lobby.WaitingSince, lobby.Sequence);
+        return (demoted, NatRisk(lobby, request) ?? 3, phase, rolled ? Occupancy(lobby, now) : 0, -specificity, unproven, WaveOf(lobby, now), lobby.WaitingSince, lobby.Sequence);
     }
+
+    /// <summary>
+    /// Gets the wave the lobby is on
+    /// </summary>
+    /// <param name="lobby"></param>
+    /// <param name="now"></param>
+    /// <returns></returns>
+    int WaveOf(Lobby lobby, DateTimeOffset now)
+    {
+        LobbySnapshot state = lobby.State;
+        if (state.Phase != MatchPhase.InProgress)
+        {
+            // In lobby
+            return 0;
+        }
+        if (state.WaveNumber > 0)
+        {
+            // Lobby has reported its wave number
+            return state.WaveNumber;
+        }
+
+        // Estimate based on in porgress time
+        TimeSpan running = now - (lobby.InProgressSince ?? lobby.WaitingSince);
+        return 1 + (int)Math.Max(0, running.TotalSeconds / _options.EstimatedWaveSeconds);
+    }
+
+    /// <summary>
+    /// Chance that the given lobby is offered up early for matchmaking 
+    /// </summary>
+    /// <param name="lobby"></param>
+    /// <param name="now"></param>
+    /// <returns></returns>
+    double InProgressChance(Lobby lobby, DateTimeOffset now)
+    {
+        if (lobby.State.Phase != MatchPhase.InProgress)
+        {
+            return 0;
+        }
+
+        long points = _options.InProgressChancePercent - (long)_options.InProgressChanceDropPerWave * (WaveOf(lobby, now) - 1);
+        double crew = Math.Clamp((StandardLobbySize - Occupancy(lobby, now)) / 2.0, 0, 1);
+        return Math.Max(0, points) / 100.0 * crew;
+    }
+
+    bool PrefersInProgress(Lobby lobby, Search search, DateTimeOffset now) => search.InProgressRoll < InProgressChance(lobby, now);
 
     // Lobbies with more slots than MaxSearchLobbySize are reachable by invite only.
     bool IsSearchableSize(LobbySnapshot state) => _options.MaxSearchLobbySize == 0 || state.MaxPlayers <= _options.MaxSearchLobbySize;
@@ -2447,6 +2512,7 @@ public sealed class MatchmakingStore
             InviteCode = lobby.InviteCode,
             State = lobby.State,
             WaitingSince = lobby.WaitingSince,
+            InProgressSince = lobby.InProgressSince,
             PublicAddress = lobby.PublicAddress?.ToString(),
             ExpiresAt = lobby.ExpiresAt,
             UdpTicket = SaveTicketLocked(lobby.UdpTicketId),
@@ -2539,6 +2605,8 @@ public sealed class MatchmakingStore
                 InviteCode = s.InviteCode,
                 State = s.State,
                 WaitingSince = Shift(s.WaitingSince),
+                // Not shifted: the match kept playing while the server was down.
+                InProgressSince = s.InProgressSince,
                 PublicAddress = Address(s.PublicAddress),
                 ExpiresAt = Shift(s.ExpiresAt),
                 ObservedEndpoint = Endpoint(s.ObservedEndpoint),
@@ -3025,6 +3093,8 @@ public sealed class MatchmakingStore
         public required LobbySnapshot State { get; set; }
         // When the lobby opened or last returned to the Lobby phase; search ranks older first.
         public required DateTimeOffset WaitingSince { get; set; }
+        // When the current match started, for estimating its wave when the host does not report one
+        public DateTimeOffset? InProgressSince { get; set; }
         // Address of the host's latest control request, when it was IPv4.
         public required IPAddress? PublicAddress { get; set; }
         public required DateTimeOffset ExpiresAt { get; set; }
@@ -3182,6 +3252,10 @@ public sealed class MatchmakingStore
         public required DateTimeOffset Deadline { get; init; }
         // When matches already in progress become candidates; set once, at the start.
         public DateTimeOffset InProgressFrom { get; set; }
+        /// <summary>
+        /// Chance roll for putting this search in in-progress games at a higher priority
+        /// </summary>
+        public required double InProgressRoll { get; init; }
         // Last stage seen by a poll, so each widening is logged once.
         public SearchStage Stage { get; set; }
         public SearchState State { get; set; } = SearchState.Searching;

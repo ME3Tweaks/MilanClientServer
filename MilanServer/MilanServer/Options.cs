@@ -21,6 +21,12 @@ public sealed class MilanServerOptions
     // matches already in progress join its candidates this long afterwards, so the
     // lobbies get the first chance. With no such lobby, they are candidates straight away.
     public int InProgressAfterSeconds { get; set; } = 10;
+    // Chance (percent out of 100) a search puts a short-handed match in its first wave ahead of open lobbies
+    public int InProgressChancePercent { get; set; } = 33;
+    // Percentage points that chance drops for each wave after the first
+    public int InProgressChanceDropPerWave { get; set; } = 7;
+    // Wave length assumed for hosts that do not report their wave (estimated based on 20 minute match)
+    public int EstimatedWaveSeconds { get; set; } = 110;
     // Lobbies with more slots than this never get quick-match joiners, only invites. 0 means no limit.
     public int MaxSearchLobbySize { get; set; } = 8;
     /// <summary>
@@ -290,6 +296,16 @@ public sealed class MilanServerOptionsValidator : IValidateOptions<MilanServerOp
         if (options.InProgressAfterSeconds < 0 || options.InProgressAfterSeconds > options.SearchSeconds)
         {
             errors.Add("InProgressAfterSeconds must be between 0 and SearchSeconds.");
+        }
+
+        if (options.InProgressChancePercent is < 0 or > 100 || options.InProgressChanceDropPerWave is < 0 or > 100)
+        {
+            errors.Add("InProgressChancePercent and InProgressChanceDropPerWave must be between 0 and 100.");
+        }
+
+        if (options.EstimatedWaveSeconds is < 10 or > 3600)
+        {
+            errors.Add("EstimatedWaveSeconds must be between 10 and 3600.");
         }
 
         if (options.MaxSearchLobbySize < 0 || options.MaxSearchLobbySize > options.MaxPlayersCeiling)

@@ -39,6 +39,25 @@ public sealed class RestartTests : StoreTestBase, IDisposable
     }
 
     [Fact]
+    public void Restart_KeepsTheMatchClockRunningThroughTheDowntime()
+    {
+        // A wave every 10 s: the match is 25 s in when the server stops and 45 s in (wave 5, 5%) when it is back.
+        Options.EstimatedWaveSeconds = 10;
+        CreateLobbyResponse lobby = Host();
+        Host(State(players: 2, phase: MatchPhase.InProgress), from: OtherJoinerIp);
+        Advance(25);
+        SavedStore saved = Store.StopForRestart();
+        Advance(20);
+        MatchmakingStore restarted = NewStore();
+        Assert.Equal(2, restarted.Restore(saved));
+
+        // Shifted by the downtime like other times, the match would look 25 s in (wave 3, 19%) and win this roll.
+        restarted.InProgressRoll = () => 0.10;
+        Outcome<CreateSearchResponse> search = restarted.CreateSearch(new SearchRequest { GameVersion = Version }, ThirdJoinerIp);
+        Assert.Equal(lobby.LobbyId, search.Value.Status.Reservation?.Lobby.LobbyId);
+    }
+
+    [Fact]
     public async Task Restart_KeepsLobbiesMembersAndJoiners_WithTheDowntimeAdded()
     {
         (CreateLobbyResponse lobby, JoinReservation member, JoinReservation pending) = LobbyWithJoiners();
