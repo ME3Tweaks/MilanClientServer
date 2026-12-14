@@ -202,99 +202,17 @@ public sealed class SearchTests : StoreTestBase
         Assert.Equal(exact.LobbyId, Poll(search).Reservation?.Lobby.LobbyId);
     }
 
-    [Fact]
-    public void Ranking_FillsLobbiesUnderPartySizeFirst()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    public void LargeLobbies_MatchAtOnce_AndRankLikeAnyOther(bool? expanded)
     {
-        // The large lobby has waited longest, but a fifth player would join it.
-        CreateLobbyResponse oversized = Host(State(players: 4, maxPlayers: 8));
-        Advance(5);
-        CreateLobbyResponse normal = Host(State(players: 3), from: OtherJoinerIp);
-        Assert.Equal(normal.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
-
-        // With nothing else open, the large lobby still matches once the search widens past party size.
-        Assert.Null(Store.DeleteLobby(normal.LobbyId, normal.HostKey));
-        CreateSearchResponse search = StartSearch(from: OtherJoinerIp);
-        Assert.Equal(SearchState.Searching, search.Status.State);
-        Advance(Options.PartySizeWidenSeconds - 1);
-        Assert.Equal(SearchState.Searching, Poll(search).State);
-        Advance(1);
-        Assert.Equal(oversized.LobbyId, Poll(search).Reservation?.Lobby.LobbyId);
-    }
-
-    [Fact]
-    public void PartySizeWiden_AppliesWithWideningOff()
-    {
-        CreateLobbyResponse oversized = Host(State(players: 4, maxPlayers: 8));
-
-        CreateSearchResponse search = StartSearch(map: 5, enemy: 3, difficulty: 2, widen: false);
-        Assert.Equal(SearchState.Searching, search.Status.State);
-        Advance(Options.PartySizeWidenSeconds);
-        Assert.Equal(oversized.LobbyId, Poll(search).Reservation?.Lobby.LobbyId);
-    }
-
-    [Fact]
-    public void PartySizeWiden_NormalLobbyArrivingWhileWaitingWins()
-    {
-        Host(State(players: 4, maxPlayers: 8));
-        CreateSearchResponse search = StartSearch();
-        Advance(Options.PartySizeWidenSeconds - 1);
-        CreateLobbyResponse normal = Host(State(players: 1), from: OtherJoinerIp);
-
-        Assert.Equal(normal.LobbyId, Poll(search).Reservation?.Lobby.LobbyId);
-    }
-
-    [Fact]
-    public void Ranking_SmallerOverflowPastPartySizeFillsFirst()
-    {
-        Options.PartySizeWidenSeconds = 0;
-        // Joiners would make these lobbies 8, 6, and 5 players; the oldest overflows most.
-        CreateLobbyResponse eight = Host(State(players: 7, maxPlayers: 8));
-        Advance(5);
-        CreateLobbyResponse six = Host(State(players: 5, maxPlayers: 8), from: JoinerIp);
-        Advance(5);
-        CreateLobbyResponse five = Host(State(players: 4, maxPlayers: 8), from: OtherJoinerIp);
-
-        Assert.Equal(five.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
-        Assert.Null(Store.DeleteLobby(five.LobbyId, five.HostKey));
-        Assert.Equal(six.LobbyId, StartSearch(from: OtherJoinerIp).Status.Reservation?.Lobby.LobbyId);
-        Assert.Null(Store.DeleteLobby(six.LobbyId, six.HostKey));
-        Assert.Equal(eight.LobbyId, StartSearch(from: HostIp).Status.Reservation?.Lobby.LobbyId);
-    }
-
-    [Fact]
-    public void Ranking_LargeLobbyUnderPartySizeIsNotDeprioritized()
-    {
-        CreateLobbyResponse large = Host(State(players: 2, maxPlayers: 8));
-        Advance(5);
-        Host(State(players: 1), from: OtherJoinerIp);
-
-        Assert.Equal(large.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
-    }
-
-    [Fact]
-    public void Ranking_CountsPendingReservationsTowardPartySize()
-    {
-        // Reachability would hold the lobby to one pending joiner at a time.
-        Options.Reachability.Enabled = false;
-        CreateLobbyResponse large = Host(State(players: 3, maxPlayers: 8));
-        Advance(5);
-        CreateLobbyResponse normal = Host(State(players: 2), from: OtherJoinerIp);
-
-        Assert.Equal(large.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
-        // The large lobby now holds four, so the next joiner goes to the normal lobby.
-        Assert.Equal(normal.LobbyId, StartSearch(from: OtherJoinerIp).Status.Reservation?.Lobby.LobbyId);
-    }
-
-    [Fact]
-    public void Ranking_PartySizeZeroTurnsOffDeprioritization()
-    {
-        // With no party size there is nothing to wait for, whatever the widen time.
-        Options.PreferredPartySize = 0;
+        // A fifth player would join the large lobby, which has waited longest.
         CreateLobbyResponse oversized = Host(State(players: 4, maxPlayers: 8));
         Advance(5);
         Host(State(players: 3), from: OtherJoinerIp);
 
-        Assert.Equal(oversized.LobbyId, StartSearch().Status.Reservation?.Lobby.LobbyId);
+        Assert.Equal(oversized.LobbyId, StartSearch(expanded: expanded).Status.Reservation?.Lobby.LobbyId);
     }
 
     [Fact]
@@ -303,7 +221,7 @@ public sealed class SearchTests : StoreTestBase
         Host(State(players: 2, maxPlayers: 8));
         Host(State(players: 1, maxPlayers: 5), from: OtherJoinerIp);
 
-        // Not after widening, not past party size, and not before the search runs out.
+        // Not after widening, and not before the search runs out.
         CreateSearchResponse search = StartSearch(expanded: false);
         Assert.Equal(SearchState.Searching, search.Status.State);
         Advance(Options.EnemyWidenSeconds);
@@ -316,7 +234,7 @@ public sealed class SearchTests : StoreTestBase
     [Fact]
     public void ExpandedLobbiesOff_MatchesAFourSlotLobby()
     {
-        // The expanded lobby has waited longest and would stay under party size.
+        // The expanded lobby has waited longest.
         Host(State(players: 1, maxPlayers: 8));
         Advance(5);
         CreateLobbyResponse standard = Host(State(players: 3, maxPlayers: 4), from: OtherJoinerIp);
@@ -345,27 +263,6 @@ public sealed class SearchTests : StoreTestBase
 
         Report(lobby, State(3, map: 5, maxPlayers: 4));
         Assert.Equal(SearchState.Matched, Poll(search).State);
-    }
-
-    [Fact]
-    public void ExpandedLobbiesOn_SkipsThePartySizeWait()
-    {
-        CreateLobbyResponse oversized = Host(State(players: 4, maxPlayers: 8));
-
-        Assert.Equal(oversized.LobbyId, StartSearch(expanded: true).Status.Reservation?.Lobby.LobbyId);
-    }
-
-    [Fact]
-    public void ExpandedLobbiesOn_StillFillsLobbiesUnderPartySizeFirst()
-    {
-        CreateLobbyResponse oversized = Host(State(players: 4, maxPlayers: 8));
-        Advance(5);
-        CreateLobbyResponse normal = Host(State(players: 2), from: OtherJoinerIp);
-
-        Assert.Equal(normal.LobbyId, StartSearch(expanded: true).Status.Reservation?.Lobby.LobbyId);
-        // With the normal lobby gone, the next opted-in player gets the oversized one at once.
-        Assert.Null(Store.DeleteLobby(normal.LobbyId, normal.HostKey));
-        Assert.Equal(oversized.LobbyId, StartSearch(from: OtherJoinerIp, expanded: true).Status.Reservation?.Lobby.LobbyId);
     }
 
     [Fact]

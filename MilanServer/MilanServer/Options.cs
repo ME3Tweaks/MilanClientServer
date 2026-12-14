@@ -21,12 +21,6 @@ public sealed class MilanServerOptions
     // matches already in progress join its candidates this long afterwards, so the
     // lobbies get the first chance. With no such lobby, they are candidates straight away.
     public int InProgressAfterSeconds { get; set; } = 10;
-    // Quick match fills lobbies a joiner would keep at or under this many players before any it
-    // would push past it, and those by how far past. 0 turns this off.
-    public int PreferredPartySize { get; set; } = 4;
-    // Lobbies a joiner would push past PreferredPartySize only become candidates this long after
-    // the search starts. Unlike map and enemy widening, this applies with widening off too.
-    public int PartySizeWidenSeconds { get; set; } = 15;
     // Lobbies with more slots than this never get quick-match joiners, only invites. 0 means no limit.
     public int MaxSearchLobbySize { get; set; } = 8;
     /// <summary>
@@ -296,16 +290,6 @@ public sealed class MilanServerOptionsValidator : IValidateOptions<MilanServerOp
         if (options.InProgressAfterSeconds < 0 || options.InProgressAfterSeconds > options.SearchSeconds)
         {
             errors.Add("InProgressAfterSeconds must be between 0 and SearchSeconds.");
-        }
-
-        if (options.PreferredPartySize < 0 || options.PreferredPartySize > options.MaxPlayersCeiling)
-        {
-            errors.Add("PreferredPartySize must be between 0 and MaxPlayersCeiling.");
-        }
-
-        if (options.PartySizeWidenSeconds < 0 || options.PartySizeWidenSeconds > options.SearchSeconds)
-        {
-            errors.Add("PartySizeWidenSeconds must be between 0 and SearchSeconds.");
         }
 
         if (options.MaxSearchLobbySize < 0 || options.MaxSearchLobbySize > options.MaxPlayersCeiling)

@@ -479,19 +479,10 @@ public sealed class MatchmakingStore
             search.Stage = stage;
             _logger.LogInformation("Search {SearchId} widened to {Stage}.", search.Id, stage);
         }
-        bool pastPartySize = now - search.CreatedAt >= TimeSpan.FromSeconds(_options.PartySizeWidenSeconds);
-        if (pastPartySize && !search.PastPartySize)
-        {
-            search.PastPartySize = true;
-            if (_options.PreferredPartySize > 0 && search.CreatedAt != now && search.Request.ExpandedLobbies != true)
-            {
-                _logger.LogInformation("Search {SearchId} widened past party size {PartySize}.", search.Id, _options.PreferredPartySize);
-            }
-        }
 
         Lobby? best = null;
         LobbyReachability bestReachability = LobbyReachability.Unknown;
-        (int, int, int, int, int, int, int, DateTimeOffset, long) bestRank = default;
+        (int, int, int, int, int, int, DateTimeOffset, long) bestRank = default;
         foreach (Lobby lobby in _lobbies.Values)
         {
             if (!IsSearchCandidate(lobby, search, stage, now))
@@ -505,7 +496,7 @@ public sealed class MatchmakingStore
                 continue;
             }
 
-            (int, int, int, int, int, int, int, DateTimeOffset, long) rank = Rank(lobby, search.Request, reachability, now);
+            (int, int, int, int, int, int, DateTimeOffset, long) rank = Rank(lobby, search.Request, reachability);
             if (best is null || rank.CompareTo(bestRank) < 0)
             {
                 best = lobby;
@@ -647,12 +638,6 @@ public sealed class MatchmakingStore
             return false;
         }
 
-        // A player who asked for expanded lobbies does not wait for them. Ranking still fills smaller lobbies first
-        if (!search.PastPartySize && request.ExpandedLobbies != true && PartyOverflow(lobby, now) > 0)
-        {
-            return false;
-        }
-
         // Filters compare the selected setting, so a Random map lobby never satisfies a
         // specific map, and Random Faction or Coalition match by mode ID rather than the
         // faction currently in play.
@@ -663,11 +648,10 @@ public sealed class MatchmakingStore
     }
 
     // Lower sorts first: lobbies players could not connect to last, then hosts whose NAT is less
-    // likely to let this player in (see NatRisk), then lobbies the joiner would
-    // push past PreferredPartySize (further past sorts later), lobbies before matches in progress, closer matches to the
+    // likely to let this player in (see NatRisk), lobbies before matches in progress, closer matches to the
     // player's original filters, a lobby someone has joined before one nobody has, earlier waves,
     // and then the lobby that has waited longest
-    (int Demoted, int NatRisk, int PartyOverflow, int InProgress, int NegativeSpecificity, int Unproven, int Wave, DateTimeOffset WaitingSince, long Sequence) Rank(Lobby lobby, SearchRequest request, LobbyReachability reachability, DateTimeOffset now)
+    (int Demoted, int NatRisk, int InProgress, int NegativeSpecificity, int Unproven, int Wave, DateTimeOffset WaitingSince, long Sequence) Rank(Lobby lobby, SearchRequest request, LobbyReachability reachability)
     {
         LobbySnapshot state = lobby.State;
         int specificity = 0;
@@ -689,20 +673,13 @@ public sealed class MatchmakingStore
             _ => 0,
         };
         int unproven = enabled && reachability != LobbyReachability.Proven ? 1 : 0;
-        return (demoted, NatRisk(lobby, request) ?? 3, PartyOverflow(lobby, now), state.Phase == MatchPhase.Lobby ? 0 : 1, -specificity, unproven, state.WaveNumber, lobby.WaitingSince, lobby.Sequence);
+        return (demoted, NatRisk(lobby, request) ?? 3, state.Phase == MatchPhase.Lobby ? 0 : 1, -specificity, unproven, state.WaveNumber, lobby.WaitingSince, lobby.Sequence);
     }
 
     // Lobbies with more slots than MaxSearchLobbySize are reachable by invite only.
     bool IsSearchableSize(LobbySnapshot state) => _options.MaxSearchLobbySize == 0 || state.MaxPlayers <= _options.MaxSearchLobbySize;
 
     static bool IsExpanded(LobbySnapshot state) => state.MaxPlayers > StandardLobbySize;
-
-    // How far past PreferredPartySize one more joiner would take the lobby
-    int PartyOverflow(Lobby lobby, DateTimeOffset now)
-    {
-        int partySize = _options.PreferredPartySize;
-        return partySize > 0 ? Math.Max(0, Occupancy(lobby, now) + 1 - partySize) : 0;
-    }
 
     // A lobby nobody from another network has joined takes one quick-match joiner at a time, so a
     // host that cannot be reached costs one player rather than several. An unreachable lobby only
@@ -3207,8 +3184,6 @@ public sealed class MatchmakingStore
         public DateTimeOffset InProgressFrom { get; set; }
         // Last stage seen by a poll, so each widening is logged once.
         public SearchStage Stage { get; set; }
-        // Whether lobbies this joiner would push past PreferredPartySize are candidates yet.
-        public bool PastPartySize { get; set; }
         public SearchState State { get; set; } = SearchState.Searching;
         public SearchStatus? Result { get; set; }
         public Reservation? Reservation { get; set; }
