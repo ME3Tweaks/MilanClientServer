@@ -2182,6 +2182,7 @@ public sealed class MatchmakingStore
         Dictionary<int, int> sizes = [];
         Dictionary<int, int> difficulties = [];
         Dictionary<int, (int Lobbies, int Players)> publicFill = [];
+        Dictionary<LobbyGroup, int> groups = [];
         foreach (Lobby lobby in _lobbies.Values)
         {
             // Not IsLive: that removes an expired lobby, which this loop cannot allow.
@@ -2196,13 +2197,24 @@ public sealed class MatchmakingStore
             sizes[state.PlayerCount] = sizes.GetValueOrDefault(state.PlayerCount) + 1;
             difficulties[state.DifficultyId] = difficulties.GetValueOrDefault(state.DifficultyId) + 1;
             capacity += state.MaxPlayers;
+            // What a search can match
+            bool open = !state.IsPrivate && state.Joinable && lobby.Migration is null && IsSearchableSize(state) && Occupancy(lobby, now) < state.MaxPlayers;
+            LobbyGroup group = new()
+            {
+                Privacy = !state.IsPrivate ? LobbyPrivacy.Public : state.MemberInvites ? LobbyPrivacy.Friends : LobbyPrivacy.Private,
+                InProgress = state.Phase != MatchPhase.Lobby,
+                Open = open,
+                DifficultyId = state.DifficultyId,
+                MaxPlayers = state.MaxPlayers,
+                PlayerCount = state.PlayerCount,
+            };
+            groups[group] = groups.GetValueOrDefault(group) + 1;
             if (!state.IsPrivate)
             {
                 publicLobbies++;
                 (int Lobbies, int Players) fill = publicFill.GetValueOrDefault(state.MaxPlayers);
                 publicFill[state.MaxPlayers] = (fill.Lobbies + 1, fill.Players + state.PlayerCount);
-                // What a search can match, whatever it asks for (IsOpenTo).
-                if (state.Joinable && lobby.Migration is null && IsSearchableSize(state) && Occupancy(lobby, now) < state.MaxPlayers)
+                if (open)
                 {
                     if (IsExpanded(state))
                     {
@@ -2290,6 +2302,7 @@ public sealed class MatchmakingStore
             LobbiesByDifficulty = difficulties.OrderBy(d => d.Key).ToDictionary(d => d.Key, d => d.Value),
             PublicFillBySize = publicFill.OrderBy(f => f.Key).ToDictionary(f => f.Key, f => new LobbySizeFill(f.Value.Lobbies,
                 f.Value.Players, f.Key * f.Value.Lobbies, Math.Round(100.0 * f.Value.Players / (f.Key * f.Value.Lobbies), 1))),
+            LobbyGroups = groups.Select(g => g.Key with { Lobbies = g.Value }).ToArray(),
         };
         return new ServerStats
         {

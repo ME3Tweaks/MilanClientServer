@@ -354,6 +354,27 @@ public sealed record StatsDetails
     public IReadOnlyDictionary<int, int>? LobbiesByDifficulty { get; init; }
     // Public lobbies keyed by MaxPlayers, with how full that set is right now
     public IReadOnlyDictionary<int, LobbySizeFill>? PublicFillBySize { get; init; }
+    // All lobbies, one entry per combination in use
+    public IReadOnlyList<LobbyGroup>? LobbyGroups { get; init; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<LobbyPrivacy>))]
+public enum LobbyPrivacy
+{
+    Public,
+    Friends,
+    Private
+}
+
+public sealed record LobbyGroup
+{
+    public required LobbyPrivacy Privacy { get; init; }
+    public required bool InProgress { get; init; }
+    public required bool Open { get; init; }
+    public required int DifficultyId { get; init; }
+    public required int MaxPlayers { get; init; }
+    public required int PlayerCount { get; init; }
+    public int Lobbies { get; init; }
 }
 
 // FillPercent is Players / Capacity, rounded to one decimal.
