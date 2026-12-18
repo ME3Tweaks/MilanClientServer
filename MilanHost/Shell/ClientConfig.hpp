@@ -34,6 +34,7 @@ struct ClientConfig final
     game::string                    MatchmakerPassword{};                       // Sent to the custom server only.
 
     bool                            PortMappingEnabled{ true };
+    bool                            FpsIndependentMouse{ false };              // [milan.input] fps_independent_mouse: opt-in, changes mouse feel.
 
     // [milan.notices]: keyed by matchmaker URL mapped to the Id of the server's message of the day last shown
     game::vector<std::pair<game::string, game::string>> SeenNotices{};

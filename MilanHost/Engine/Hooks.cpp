@@ -29,6 +29,7 @@
 #include "Engine/LoadGate.hpp"
 #include "Engine/ConsolePipe.hpp"
 #include "Engine/MenuScenes.hpp"
+#include "Engine/MouseDampeningFix.hpp"
 #include "Engine/TransparentRender.hpp"
 #include "Engine/WeaponMuzzleLightGuard.hpp"
 #include "Misc/GuidCacheUtils.hpp"
@@ -611,6 +612,8 @@ void UObject_ProcessInternal_hook(UObject* const Context, FFrame* const Stack, v
         bCallOriginal = false;
     }
     WeaponMuzzleLightGuard::OnScriptCall(Context, Stack);
+    // Restore mouse dampening curve when this hook returns
+    MouseDampeningFix::FCurveScope const MouseDampeningScope{ Context, Stack };
     if (!COMPONENT(CMatchmaking).On_ScriptCall(Stack->Node))
     {
         bCallOriginal = false;

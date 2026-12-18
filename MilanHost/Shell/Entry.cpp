@@ -33,6 +33,7 @@
 #include "Engine/BinkUploadPatch.hpp"
 #include "Engine/DLCConfigReload.hpp"
 #include "Engine/EnemyLocationInterpFix.hpp"
+#include "Engine/MouseDampeningFix.hpp"
 #include "Engine/ExtObject.hpp"
 #include "Engine/LoadGate.hpp"
 #include "Engine/ConsolePipe.hpp"
@@ -132,6 +133,7 @@ SPI_IMPLEMENT_ATTACH
 #ifndef _FINAL_RELEASE
     DLCConfigReload::RegisterCommands(COMPONENT(CCommands));
     EnemyLocationInterpFix::RegisterCommands(COMPONENT(CCommands));
+    MouseDampeningFix::RegisterCommands(COMPONENT(CCommands));
     ConsolePipe::Start();
     // IMGUI CURRENTLY ONLY REGISTERED IN NON-FINAL BUILDS!!!
     #ifdef WITH_IMGUI

@@ -84,6 +84,9 @@ set (PROJ_SOURCES
   ${PROJ_FOLDER}/Engine/ConsolePipe.hpp
   ${PROJ_FOLDER}/Engine/MenuScenes.cpp
   ${PROJ_FOLDER}/Engine/MenuScenes.hpp
+  ${PROJ_FOLDER}/Engine/MouseDampeningFix.cpp
+  ${PROJ_FOLDER}/Engine/MouseDampeningFix.hpp
+  ${PROJ_FOLDER}/Engine/MouseDampeningPolicy.hpp
   ${PROJ_FOLDER}/Engine/SharedShaderGuard.cpp
   ${PROJ_FOLDER}/Engine/SharedShaderGuard.hpp
   ${PROJ_FOLDER}/Engine/TransparentRender.cpp
