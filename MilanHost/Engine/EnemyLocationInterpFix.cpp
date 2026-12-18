@@ -121,6 +121,8 @@ namespace EnemyLocationInterpFix
                 MILAN_INFOW(ELOG_EngineHooks, L"aiinterp.fix: %s%s", g_enabled.load() ? L"on" : L"off",  ABioAiController_InterpEnemyLocation_orig == nullptr ? L" (hook not installed)" : L"");
                 return true;
             });
-    }
+#else
+        MILAN_UNUSED(Commands);
 #endif
+    }
 }
