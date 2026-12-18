@@ -499,7 +499,6 @@ void CDesync::LoadConfig()
     m_extraConfig.clear();
     m_plans.clear();
     m_extrasByClass.clear();
-    mp_cacheWorld = nullptr;
 
     if (::GetFileAttributesW(k_desyncConfigFilename) == INVALID_FILE_ATTRIBUTES)
     {
@@ -643,21 +642,6 @@ std::vector<CDesync::ExtraPath> const& CDesync::ExtrasFor(UClass* const Class)
     return m_extrasByClass.emplace(Class, std::move(Extras)).first->second;
 }
 
-void CDesync::InvalidateIfWorldChanged(UWorld* const World)
-{
-    // Map-specific classes unload on travel and their addresses get reused, so anything
-    // keyed by UClass* must not outlive the map it was built on.
-    std::wstring const Map{ World->URL.Map.Chars(), World->URL.Map.Length() };
-    if (World == mp_cacheWorld && Map == m_cacheMap)
-        return;
-
-    mp_cacheWorld = World;
-    m_cacheMap = Map;
-    m_plans.clear();
-    m_extrasByClass.clear();
-    m_classesWritten.clear();
-}
-
 void CDesync::TakeSnapshot(int const Sequence, char const* const Origin)
 {
     UWorld* const World = CurrentWorld();
@@ -665,7 +649,9 @@ void CDesync::TakeSnapshot(int const Sequence, char const* const Origin)
     if (World == nullptr || WorldInfo == nullptr || !OpenFile())
         return;
 
-    InvalidateIfWorldChanged(World);
+    // Classes can unload mid-map (e.g. per-wave enemy packages) so their addresses get reused, so we cannot key them safely
+    m_plans.clear();
+    m_extrasByClass.clear();
 
     bool const bClient = IsClient();
     bool const bHost = IsHost();
@@ -726,7 +712,7 @@ void CDesync::TakeSnapshot(int const Sequence, char const* const Origin)
             UClass* const Class = Actor->Class;
             std::string const ClassName = BasicNameOf(Class);
 
-            if (!m_classesWritten.contains(Class))
+            if (!m_classesWritten.contains(ClassName))
             {
                 json NetNames = json::array();
                 for (UProperty* Property = Class->PropertyLink; Property != nullptr; Property = Property->PropertyLinkNext)
@@ -735,7 +721,7 @@ void CDesync::TakeSnapshot(int const Sequence, char const* const Origin)
                         NetNames.push_back(BasicNameOf(Property));
                 }
                 ClassLines.push_back(json{ { "type", "class" }, { "name", ClassName }, { "net", std::move(NetNames) } }.dump());
-                m_classesWritten.insert(Class);
+                m_classesWritten.insert(ClassName);
             }
 
             json Entry{

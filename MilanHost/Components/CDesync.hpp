@@ -75,7 +75,6 @@ private:
     void CloseFile();
     void WriteLine(std::string const& Line);
 
-    void InvalidateIfWorldChanged(UWorld* World);
     void TakeSnapshot(int Sequence, char const* Origin);
     void BroadcastSnapshot(int Sequence);
     void SendHello(float Delta);
@@ -87,12 +86,10 @@ private:
 
     std::ofstream                                           m_file{};
     std::string                                             m_fileName{};
-    std::unordered_set<UClass*>                             m_classesWritten{};
+    std::unordered_set<std::string>                         m_classesWritten{};  // By name; class addresses get reused.
 
     std::unordered_map<UClass*, std::vector<PropertyPlan>>  m_plans{};
     std::unordered_map<UClass*, std::vector<ExtraPath>>     m_extrasByClass{};
-    UWorld*                                                 mp_cacheWorld{ nullptr };  // World the UClass*-keyed caches were built on.
-    std::wstring                                            m_cacheMap{};
 
     // Settings, read from MilanDesync.toml when a capture starts.
     std::unordered_map<std::wstring, std::vector<std::string>> m_extraConfig{};
