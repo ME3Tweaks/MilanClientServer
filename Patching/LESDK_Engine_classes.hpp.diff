@@ -1,5 +1,5 @@
 diff --git a/Src/LESDK/LE3/Engine_classes.hpp b/Src/LESDK/LE3/Engine_classes.hpp
-index 1027afc..6a6b02a 100644
+index 1027afc..19c13e6 100644
 --- a/Src/LESDK/LE3/Engine_classes.hpp
 +++ b/Src/LESDK/LE3/Engine_classes.hpp
 @@ -15,16 +15,105 @@
@@ -446,7 +446,37 @@ index 1027afc..6a6b02a 100644
  public:
  	unsigned char                                      UnknownData00[ 0x2C ];                            		// 0x01DC (0x002C) MISSED OFFSET
  	FString                                            DemoSpectatorClass;                               		// 0x0208 (0x0010) [0x0000000000404000]              ( CPF_Config | CPF_NeedCtorLink )
-@@ -10528,43 +10743,102 @@ public:
+@@ -10410,25 +10625,28 @@ public:
+ 	bool eventInit ( );
+ };
+ 
+ // Class Engine.PackageMapLevel
+ // 0x0008 (0x0110 - 0x0108)
+ class UPackageMapLevel : public UPackageMap
+ {
+ public:
+-	unsigned char                                      UnknownData00[ 0x8 ];                             		// 0x0108 (0x0008) MISSED OFFSET
++    // unsigned char                UnknownData00[ 0x8 ];               // 0x0108 (0x0008) MISSED OFFSET
++
++    UNetConnection*                 Connection;                         // 0x108
+ 
+ private:
+ 	static UClass* pClassPointer;
+ 
+ public:
+ 	static UClass* StaticClass();
+ 
+ };
++static_assert(offsetof(UPackageMapLevel, Connection) == 0x108);
+ 
+ // Class Engine.PackageMapSeekFree
+ // 0x0000 (0x0110 - 0x0110)
+ class UPackageMapSeekFree : public UPackageMapLevel
+ {
+ public:
+ 
+ private:
+@@ -10528,43 +10746,102 @@ public:
  	void BioAddPostProcessEffect ( class UPostProcessEffect* pEffect, class UObject* pOwner, unsigned char nCombineType );
  };
  
@@ -560,7 +590,7 @@ index 1027afc..6a6b02a 100644
  
  private:
  	static UClass* pClassPointer;
-@@ -11879,25 +12153,70 @@ public:
+@@ -11879,25 +12156,70 @@ public:
  
  };
  

@@ -1,5 +1,5 @@
 diff --git a/Src/LESDK/LE3/Core_classes.hpp b/Src/LESDK/LE3/Core_classes.hpp
-index d2edb76..290c52c 100644
+index d2edb76..d53e2a5 100644
 --- a/Src/LESDK/LE3/Core_classes.hpp
 +++ b/Src/LESDK/LE3/Core_classes.hpp
 @@ -15,16 +15,261 @@
@@ -401,7 +401,40 @@ index d2edb76..290c52c 100644
  	unsigned char                                      UnknownData00[ 0xF0 ];                            		// 0x01B0 (0x00F0) MISSED OFFSET
  
  private:
-@@ -1391,25 +1663,71 @@ public:
+@@ -1341,25 +1613,31 @@ public:
+ 	int eventMain ( FString const& Params );
+ };
+ 
+ // Class Core.Package
+ // 0x00B0 (0x0110 - 0x0060)
+ class UPackage : public UObject
+ {
+ public:
+-	unsigned char                                      UnknownData00[ 0xB0 ];                            		// 0x0060 (0x00B0) MISSED OFFSET
++    // unsigned char                UnknownData00[ 0xB0 ];              // 0x0060 (0x00B0) MISSED OFFSET
++
++    unsigned char                   Unknown_60[0x0C];                   // 0x60
++    FGuid                           PackageGuid;                        // 0x6C
++    unsigned char                   Unknown_7C[0x94];                   // 0x7C
+ 
+ private:
+ 	static UClass* pClassPointer;
+ 
+ public:
+ 	static UClass* StaticClass();
+ 
+ };
++static_assert(offsetof(UPackage, PackageGuid) == 0x6C);
++static_assert(sizeof(UPackage) == 0x110);
+ 
+ // Class Core.State
+ // 0x0028 (0x0100 - 0x00D8)
+ class UState : public UStruct
+ {
+ public:
+ 
+     struct FFuncMapPair final {
+@@ -1391,25 +1669,71 @@ public:
      DWORD                           ClassCastFlags;                     // 0x0104 (0x04) - NOT AUTO-GENERATED PROPERTY 
      DWORD                           ClassUnique;                        // 0x0108 (0x04) - NOT AUTO-GENERATED PROPERTY 
      UClass*                         ClassWithin;                        // 0x010C (0x08) - NOT AUTO-GENERATED PROPERTY 
