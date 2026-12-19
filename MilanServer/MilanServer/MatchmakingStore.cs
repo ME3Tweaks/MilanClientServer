@@ -2150,7 +2150,7 @@ public sealed class MatchmakingStore
             LobbySnapshot state = lobby.State;
             version.Players += state.PlayerCount;
             // Random map doesn't have a zone until match becomes in-progress
-            int mapId = state.ResolvedMapId is > 0 ? state.ResolvedMapId.Value : state.MapId;
+            int mapId = PlayedMapId(state);
             if (mapId > 0)
             {
                 (int Lobbies, int Players) count = version.Maps.GetValueOrDefault(mapId);
@@ -2173,6 +2173,10 @@ public sealed class MatchmakingStore
         return new GalaxySnapshot(now, options, versions.ToDictionary(v => v.Key, v => Stats(v.Value.Players, v.Value.Maps), StringComparer.Ordinal), Stats(0, []));
     }
 
+    static int PlayedMapId(LobbySnapshot state) => state.ResolvedMapId is > 0 ? state.ResolvedMapId.Value : state.MapId;
+
+    static int PlayedEnemyId(LobbySnapshot state) => state.ResolvedEnemyId is > 0 ? state.ResolvedEnemyId.Value : state.EnemyModeId;
+
     ServerStats BuildStatsLocked(DateTimeOffset now)
     {
         int lobbies = 0, players = 0, capacity = 0;
@@ -2181,6 +2185,8 @@ public sealed class MatchmakingStore
         Dictionary<string, int> versions = new(StringComparer.Ordinal);
         Dictionary<int, int> sizes = [];
         Dictionary<int, int> difficulties = [];
+        Dictionary<int, int> maps = [];
+        Dictionary<int, int> enemies = [];
         Dictionary<int, (int Lobbies, int Players)> publicFill = [];
         Dictionary<LobbyGroup, int> groups = [];
         foreach (Lobby lobby in _lobbies.Values)
@@ -2196,6 +2202,10 @@ public sealed class MatchmakingStore
             players += state.PlayerCount;
             sizes[state.PlayerCount] = sizes.GetValueOrDefault(state.PlayerCount) + 1;
             difficulties[state.DifficultyId] = difficulties.GetValueOrDefault(state.DifficultyId) + 1;
+            int mapId = PlayedMapId(state);
+            int enemyId = PlayedEnemyId(state);
+            maps[mapId] = maps.GetValueOrDefault(mapId) + 1;
+            enemies[enemyId] = enemies.GetValueOrDefault(enemyId) + 1;
             capacity += state.MaxPlayers;
             // What a search can match
             bool open = !state.IsPrivate && state.Joinable && lobby.Migration is null && IsSearchableSize(state) && Occupancy(lobby, now) < state.MaxPlayers;
@@ -2205,6 +2215,8 @@ public sealed class MatchmakingStore
                 InProgress = state.Phase != MatchPhase.Lobby,
                 Open = open,
                 DifficultyId = state.DifficultyId,
+                MapId = mapId,
+                EnemyId = enemyId,
                 MaxPlayers = state.MaxPlayers,
                 PlayerCount = state.PlayerCount,
             };
@@ -2300,6 +2312,8 @@ public sealed class MatchmakingStore
             UnreachableLobbies = unreachable,
             LobbiesByPlayers = sizes.OrderBy(s => s.Key).ToDictionary(s => s.Key, s => s.Value),
             LobbiesByDifficulty = difficulties.OrderBy(d => d.Key).ToDictionary(d => d.Key, d => d.Value),
+            LobbiesByMap = maps.OrderBy(m => m.Key).ToDictionary(m => m.Key, m => m.Value),
+            LobbiesByEnemy = enemies.OrderBy(e => e.Key).ToDictionary(e => e.Key, e => e.Value),
             PublicFillBySize = publicFill.OrderBy(f => f.Key).ToDictionary(f => f.Key, f => new LobbySizeFill(f.Value.Lobbies,
                 f.Value.Players, f.Key * f.Value.Lobbies, Math.Round(100.0 * f.Value.Players / (f.Key * f.Value.Lobbies), 1))),
             LobbyGroups = groups.Select(g => g.Key with { Lobbies = g.Value }).ToArray(),

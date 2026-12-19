@@ -352,6 +352,9 @@ public sealed record StatsDetails
     public IReadOnlyDictionary<int, int>? LobbiesByPlayers { get; init; }
     // All lobbies keyed by DifficultyId (0 is Bronze)
     public IReadOnlyDictionary<int, int>? LobbiesByDifficulty { get; init; }
+    // All lobbies keyed by the map and enemy being played
+    public IReadOnlyDictionary<int, int>? LobbiesByMap { get; init; }
+    public IReadOnlyDictionary<int, int>? LobbiesByEnemy { get; init; }
     // Public lobbies keyed by MaxPlayers, with how full that set is right now
     public IReadOnlyDictionary<int, LobbySizeFill>? PublicFillBySize { get; init; }
     // All lobbies, one entry per combination in use
@@ -372,6 +375,8 @@ public sealed record LobbyGroup
     public required bool InProgress { get; init; }
     public required bool Open { get; init; }
     public required int DifficultyId { get; init; }
+    public required int MapId { get; init; }
+    public required int EnemyId { get; init; }
     public required int MaxPlayers { get; init; }
     public required int PlayerCount { get; init; }
     public int Lobbies { get; init; }
