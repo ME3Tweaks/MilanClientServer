@@ -163,6 +163,51 @@ public sealed class NatTraversalTests : StoreTestBase
         Outcome<MigrationStatus> status = await Store.PollMemberAsync(second.ReservationId, second.JoinKey, -1, CancellationToken.None);
         Assert.Equal(MigrationState.NewHost, status.Value.State);
     }
+
+    [Fact]
+    public void Stats_CountNatMappingsOfHostsJoinersAndSearches()
+    {
+        CreateLobbyResponse symmetric = Host(State() with { NatMapping = NatMapping.Dependent, MappedPort = 61000 });
+        CreateLobbyResponse independent = Host(State() with { NatMapping = NatMapping.Independent }, from: IPAddress.Parse("203.0.113.11"));
+        CreateLobbyResponse unknown = Host(from: IPAddress.Parse("203.0.113.12"));
+
+        JoinReservation reservation = Redeem(symmetric).Value;
+        Assert.Null(Store.ReportJoinerCandidates(reservation.ReservationId, reservation.JoinKey,
+            new JoinerCandidatesRequest(7777, null, NatMapping.Dependent)));
+        Report(symmetric, State(2, players: 2) with { NatMapping = NatMapping.Dependent, MappedPort = 61000, MemberIds = [reservation.ReservationId] });
+        // Excluding every lobby keeps the search waiting.
+        Assert.Equal(SearchState.Searching, StartSearch(from: IPAddress.Parse("198.51.100.40"),
+            exclude: [symmetric.LobbyId, independent.LobbyId, unknown.LobbyId]).Status.State);
+
+        NatStats nat = Store.GetStats().Details!.Nat!;
+        Assert.Equal(new NatCounts(1, 1, 1, 1), nat.Hosts);
+        Assert.Equal(new NatCounts(0, 1, 0, 0), nat.Joiners);
+        Assert.Equal(new NatCounts(0, 0, 1, 0), nat.Searching);
+    }
+
+    [Fact]
+    public void Stats_SplitJoinOutcomesByNatPairing()
+    {
+        // Completed: both symmetric, nothing forwarded.
+        CreateLobbyResponse lobby = Host(State() with { NatMapping = NatMapping.Dependent });
+        JoinReservation joined = Redeem(lobby).Value;
+        Assert.Null(Store.ReportJoinerCandidates(joined.ReservationId, joined.JoinKey, new JoinerCandidatesRequest(7777, null, NatMapping.Dependent)));
+        Report(lobby, State(2, players: 2) with { NatMapping = NatMapping.Dependent, MemberIds = [joined.ReservationId] });
+
+        // Failed: the joiner's NAT keeps one port, so only the host is symmetric.
+        JoinReservation expired = Redeem(lobby, OtherJoinerIp).Value;
+        Assert.Null(Store.ReportJoinerCandidates(expired.ReservationId, expired.JoinKey, new JoinerCandidatesRequest(7777, null, NatMapping.Independent)));
+        // Failed: this joiner never reported a mapping.
+        Redeem(lobby, IPAddress.Parse("198.51.100.40"));
+        Advance(Options.ReservationSeconds + 1);
+        Store.Sweep();
+
+        StatsTotals totals = Store.GetStats().Details!.Totals;
+        Assert.Equal((1, 0), (totals.JoinsCompletedBothDependent, totals.JoinsFailedBothDependent));
+        Assert.Equal((0, 1), (totals.JoinsCompletedOneDependent, totals.JoinsFailedOneDependent));
+        Assert.Equal((0, 1), (totals.JoinsCompletedNatUnknown, totals.JoinsFailedNatUnknown));
+        Assert.Equal((1, 2), (totals.JoinsCompleted, totals.JoinsFailed));
+    }
 }
 
 // Over the real sockets and the trimmed server's JSON metadata.

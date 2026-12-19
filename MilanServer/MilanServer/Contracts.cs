@@ -359,7 +359,22 @@ public sealed record StatsDetails
     public IReadOnlyDictionary<int, LobbySizeFill>? PublicFillBySize { get; init; }
     // All lobbies, one entry per combination in use
     public IReadOnlyList<LobbyGroup>? LobbyGroups { get; init; }
+    // NAT mappings games reported, for live lobbies and searches
+    public NatStats? Nat { get; init; }
 }
+
+public sealed record NatStats
+{
+    // One per lobby
+    public required NatCounts Hosts { get; init; }
+    // Players who joined a lobby through the matchmaker and are still in it
+    public required NatCounts Joiners { get; init; }
+    public required NatCounts Searching { get; init; }
+}
+
+// Unknown is a game that has not finished its NAT test, or a build without one. PortMapped
+// counts those of any mapping whose router forwards their port.
+public sealed record NatCounts(int Independent, int Dependent, int Unknown, int PortMapped);
 
 [JsonConverter(typeof(JsonStringEnumConverter<LobbyPrivacy>))]
 public enum LobbyPrivacy
@@ -398,6 +413,14 @@ public sealed record StatsTotals
     public required long HostMigrationsCompleted { get; init; }
     public required long HostMigrationsFailed { get; init; }
     public long JoinsFailed { get; init; }
+    // Joins split by how many sides have a symmetric NAT and no forwarded port. Unknown is
+    // a join where either side's mapping is unknown; joins with neither are the remainder.
+    public long JoinsCompletedOneDependent { get; init; }
+    public long JoinsFailedOneDependent { get; init; }
+    public long JoinsCompletedBothDependent { get; init; }
+    public long JoinsFailedBothDependent { get; init; }
+    public long JoinsCompletedNatUnknown { get; init; }
+    public long JoinsFailedNatUnknown { get; init; }
     // Hosting, search, and invite requests refused for a version in BlockedGameVersions
     public long BlockedVersionRequests { get; init; }
 }

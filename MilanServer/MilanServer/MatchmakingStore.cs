@@ -79,6 +79,9 @@ public sealed class MatchmakingStore
     long _hostMigrationsFailed;
     long _joinsFailed;
     long _blockedVersionRequests;
+    // Indexed by NatPair
+    readonly long[] _joinsCompletedByNat = new long[4];
+    readonly long[] _joinsFailedByNat = new long[4];
 
     // Each search's in-progress roll - reassigned by tests
     internal Func<double> InProgressRoll { get; set; } = Random.Shared.NextDouble;
@@ -393,7 +396,10 @@ public sealed class MatchmakingStore
             {
                 if (_lobbies.TryGetValue(excludedId, out Lobby? excluded) && excluded.Abandoned.Remove(sourceKey, out DateTimeOffset at) && now - at <= AbandonedWindow)
                 {
-                    RecordJoinFailureLocked(excluded, sourceKey, now, "the host did not answer");
+                    if (RecordJoinFailureLocked(excluded, sourceKey, now, "the host did not answer"))
+                    {
+                        _joinsFailedByNat[(int)PairOf(excluded, request.NatMapping, request.PortMapped)]++;
+                    }
                 }
             }
             string current = _notice?.ExpectedGameVersion ?? _options.ExpectedGameVersion;
@@ -1307,6 +1313,7 @@ public sealed class MatchmakingStore
                 RecordJoinSuccessLocked(admitted, now);
                 AdmitMemberLocked(admitted);
                 _joinsCompleted++;
+                _joinsCompletedByNat[(int)PairOf(lobby, admitted.NatMapping, admitted.MappedPort is not null)]++;
             }
             // Unknown, expired, and foreign IDs never confer authority. A delayed
             // disconnect report must not prevent the rest of a valid heartbeat.
@@ -1831,12 +1838,62 @@ public sealed class MatchmakingStore
         // Not the same public address (likely LAN)
         && !SamePublicAddress(reservation.Lobby, reservation);
 
-    void RecordJoinFailureLocked(Lobby lobby, string joiner, DateTimeOffset now, string how)
+    enum NatPair
+    {
+        NeitherDependent,
+        OneDependent,
+        BothDependent,
+        Unknown,
+    }
+
+    // A forwarded port makes that side reachable whatever its mapping.
+    static NatPair PairOf(Lobby lobby, NatMapping? joiner, bool joinerPortMapped)
+    {
+        bool hostForwarded = lobby.State.MappedPort is not null;
+        if ((lobby.State.NatMapping is null && !hostForwarded) || (joiner is null && !joinerPortMapped))
+        {
+            return NatPair.Unknown;
+        }
+
+        int dependent = (!hostForwarded && lobby.State.NatMapping == NatMapping.Dependent ? 1 : 0)
+            + (!joinerPortMapped && joiner == NatMapping.Dependent ? 1 : 0);
+        return (NatPair)dependent;
+    }
+
+    sealed class NatTally
+    {
+        public int Independent, Dependent, Unknown, PortMapped;
+
+        public void Add(NatMapping? mapping, bool portMapped)
+        {
+            switch (mapping)
+            {
+                case NatMapping.Independent:
+                    Independent++;
+                    break;
+                case NatMapping.Dependent:
+                    Dependent++;
+                    break;
+                default:
+                    Unknown++;
+                    break;
+            }
+            if (portMapped)
+            {
+                PortMapped++;
+            }
+        }
+
+        public NatCounts ToCounts() => new(Independent, Dependent, Unknown, PortMapped);
+    }
+
+    // False when the failure was not counted.
+    bool RecordJoinFailureLocked(Lobby lobby, string joiner, DateTimeOffset now, string how)
     {
         if (lobby.Removed)
         {
             // Lobby is gone, joins don't count here
-            return;
+            return false;
         }
 
         LobbyReachability before = ReachabilityOf(lobby, now, out _);
@@ -1868,6 +1925,7 @@ public sealed class MatchmakingStore
         {
             _logger.LogInformation("Lobby {LobbyId}: a player could not connect ({How}); {Count} counted since its last successful join.", lobby.Id, how, failures);
         }
+        return true;
     }
 
     /// <summary>
@@ -2189,6 +2247,7 @@ public sealed class MatchmakingStore
         Dictionary<int, int> enemies = [];
         Dictionary<int, (int Lobbies, int Players)> publicFill = [];
         Dictionary<LobbyGroup, int> groups = [];
+        NatTally natHosts = new(), natJoiners = new(), natSearching = new();
         foreach (Lobby lobby in _lobbies.Values)
         {
             // Not IsLive: that removes an expired lobby, which this loop cannot allow.
@@ -2199,6 +2258,11 @@ public sealed class MatchmakingStore
 
             LobbySnapshot state = lobby.State;
             lobbies++;
+            natHosts.Add(state.NatMapping, state.MappedPort is not null);
+            foreach (Member member in lobby.Members)
+            {
+                natJoiners.Add(member.NatMapping, member.PortMapped);
+            }
             players += state.PlayerCount;
             sizes[state.PlayerCount] = sizes.GetValueOrDefault(state.PlayerCount) + 1;
             difficulties[state.DifficultyId] = difficulties.GetValueOrDefault(state.DifficultyId) + 1;
@@ -2275,7 +2339,12 @@ public sealed class MatchmakingStore
         _peakPlayers = Math.Max(_peakPlayers, players);
         _peakLobbies = Math.Max(_peakLobbies, lobbies);
 
-        int searching = _searches.Values.Count(s => s.State == SearchState.Searching && s.Deadline > now);
+        int searching = 0;
+        foreach (Search search in _searches.Values.Where(s => s.State == SearchState.Searching && s.Deadline > now))
+        {
+            searching++;
+            natSearching.Add(search.Request.NatMapping, search.Request.PortMapped);
+        }
         int? idle = _options.Stats.Presence ? _presence.Values.Count(p => p.ExpiresAt > now) : null;
         StatsTotals totals = new()
         {
@@ -2290,6 +2359,12 @@ public sealed class MatchmakingStore
             HostMigrationsFailed = _hostMigrationsFailed,
             JoinsFailed = _joinsFailed,
             BlockedVersionRequests = Interlocked.Read(ref _blockedVersionRequests),
+            JoinsCompletedOneDependent = _joinsCompletedByNat[(int)NatPair.OneDependent],
+            JoinsFailedOneDependent = _joinsFailedByNat[(int)NatPair.OneDependent],
+            JoinsCompletedBothDependent = _joinsCompletedByNat[(int)NatPair.BothDependent],
+            JoinsFailedBothDependent = _joinsFailedByNat[(int)NatPair.BothDependent],
+            JoinsCompletedNatUnknown = _joinsCompletedByNat[(int)NatPair.Unknown],
+            JoinsFailedNatUnknown = _joinsFailedByNat[(int)NatPair.Unknown],
         };
         StatsDetails details = new()
         {
@@ -2317,6 +2392,12 @@ public sealed class MatchmakingStore
             PublicFillBySize = publicFill.OrderBy(f => f.Key).ToDictionary(f => f.Key, f => new LobbySizeFill(f.Value.Lobbies,
                 f.Value.Players, f.Key * f.Value.Lobbies, Math.Round(100.0 * f.Value.Players / (f.Key * f.Value.Lobbies), 1))),
             LobbyGroups = groups.Select(g => g.Key with { Lobbies = g.Value }).ToArray(),
+            Nat = new NatStats
+            {
+                Hosts = natHosts.ToCounts(),
+                Joiners = natJoiners.ToCounts(),
+                Searching = natSearching.ToCounts(),
+            },
         };
         return new ServerStats
         {
@@ -2468,7 +2549,10 @@ public sealed class MatchmakingStore
         {
             if (CouldBeFailedJoin(reservation))
             {
-                RecordJoinFailureLocked(reservation.Lobby, reservation.SourceKey, now, "its reservation ran out");
+                if (RecordJoinFailureLocked(reservation.Lobby, reservation.SourceKey, now, "its reservation ran out"))
+                {
+                    _joinsFailedByNat[(int)PairOf(reservation.Lobby, reservation.NatMapping, reservation.MappedPort is not null)]++;
+                }
             }
 
             RemoveReservationLocked(reservation);
