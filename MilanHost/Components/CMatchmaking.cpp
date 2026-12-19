@@ -68,6 +68,7 @@ namespace
     constexpr int k_natTestAttempts = 5;
     constexpr auto k_probeInterval = std::chrono::milliseconds(500);
     constexpr auto k_probeWindow = std::chrono::seconds(15);
+    constexpr auto k_mappedFallbackDelay = std::chrono::seconds(3);
     // A quick match host that sends nothing this long after the travel is given up, and its lobby
     // is left out of this game's searches for a while
     constexpr auto k_quickMatchConnectTimeout = std::chrono::seconds(15);
@@ -302,6 +303,7 @@ struct HostRedirect
     FSocket*                        Socket{ nullptr };
     Endpoint                        Target{};
     Endpoint                        Actual{};
+    bool                            Mapped{ false };
 };
 
 struct PeerPath
@@ -1595,14 +1597,13 @@ namespace
         if (SamePublicAddress)
             if (auto Lan = Find("Lan"))
                 return Lan;
-        // The public mapped port the router is using to get through NAT filtering
-        if (auto Mapped = Find("PublicMapped")) {
-            return Mapped;
-        }
         if (auto Observed = Find("PublicObserved"))
             return Observed;
         if (auto Reported = Find("PublicReported"))
             return Reported;
+        if (auto Mapped = Find("PublicMapped")) {
+            return Mapped;
+        }
         // Left with a loopback-registered host, whose LAN addresses are all that reach it from elsewhere.
         return Find("Lan");
     }
@@ -2823,13 +2824,42 @@ namespace
         {
             return;
         }
-        if (S.Redirect && S.Redirect->Socket == Socket && S.Redirect->Actual == From)
+        if (S.Redirect && S.Redirect->Socket == Socket && (S.Redirect->Actual == From || S.Redirect->Mapped))
         {
             // Not updated
+            // Mapped fallback was chosen because this path already failed
             return;
         }
         S.Redirect = HostRedirect{ Socket, S.TravelTarget, From };
         MILAN_INFOW(ELOG_Matchmaking, L"updating host redirect to %S", From.ToString().c_str());
+    }
+
+    // Sends a joiner's game traffic to host's UPnP port when the hole-punched target stays silent
+    void TickMappedFallback(MatchmakingState& S, Clock::time_point const Now)
+    {
+        if (S.Role != EMatchmakingRole::Joiner || S.Socket == nullptr || !S.TravelIssued || S.HostAnswered || (S.Redirect && S.Redirect->Mapped))
+        {
+            return;
+        }
+        auto const Mapped = std::find_if(S.HostPath.Candidates.begin(), S.HostPath.Candidates.end(), [](Endpoint const& Candidate) { return Candidate.Kind == "PublicMapped"; });
+        if (Mapped == S.HostPath.Candidates.end())
+        {
+            return;
+        }
+
+        NatTraversal::MappedFallbackInput Input{};
+        Input.TargetKind = S.TravelTarget.Kind;
+        Input.Target = ToNat(S.TravelTarget);
+        Input.Mapped = ToNat(*Mapped);
+        Input.TargetAnswered = S.HostPath.Verified && *S.HostPath.Verified == S.TravelTarget;
+        Input.MappedAnswered = S.HostPath.Verified && *S.HostPath.Verified == *Mapped;
+        Input.DelayElapsed = Now - S.TravelIssuedAt >= k_mappedFallbackDelay;
+        if (!NatTraversal::ShouldUseMappedFallback(Input))
+        {
+            return;
+        }
+        S.Redirect = HostRedirect{ S.Socket, S.TravelTarget, *Mapped, true };
+        MILAN_INFOW(ELOG_Matchmaking, L"no answer from %S, sending game traffic to host's UPnP port %S", S.TravelTarget.ToString().c_str(), Mapped->ToString().c_str());
     }
 
     // The lobby size the host's lobby replicates (SFXGRIMP_Lobby.NumPlayerSlots), or 0 outside the
@@ -4350,7 +4380,7 @@ void CMatchmaking::RegisterCommands()
             }
             if (S.Redirect)
             {
-                MILAN_INFOW(ELOG_Matchmaking, L"  game traffic for %S goes to %S (the host's NAT answered from that port)", S.Redirect->Target.ToString().c_str(), S.Redirect->Actual.ToString().c_str());
+                MILAN_INFOW(ELOG_Matchmaking, L"  game traffic for %S is being rerouted to %S (%s)", S.Redirect->Target.ToString().c_str(), S.Redirect->Actual.ToString().c_str(), S.Redirect->Mapped ? L"host's UPnP port as the target did not answer" : L"host's NAT answered from that port");
             }
             if (S.MigrationPending)
                 MILAN_INFOW(ELOG_Matchmaking, L"  lost the host; waiting for the matchmaker to choose a new one");
@@ -4452,6 +4482,7 @@ void CMatchmaking::On_GameEngineTick(float const Delta)
     TickDiscovery(S, Now);
     TickNatTest(S, Now);
     TickPortMapping(S);
+    TickMappedFallback(S, Now);
     UpdatePauseInviteAvailability(S, Now);
 
     if (S.Role == EMatchmakingRole::Host && !S.LobbyId.empty())
