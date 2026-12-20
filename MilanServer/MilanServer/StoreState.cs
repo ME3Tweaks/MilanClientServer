@@ -143,6 +143,7 @@ sealed record SavedLobby
     public string? HostInstall { get; init; }
     public IReadOnlyList<SavedDeparture> Departures { get; init; } = [];
     public DateTimeOffset? InProgressSince { get; init; }
+    public bool Relay { get; init; }
 }
 
 sealed record SavedDeparture(string? MemberId, string? Install, string SourceKey, DateTimeOffset At, bool Kicked);
@@ -158,6 +159,7 @@ sealed record SavedMember
     public required DateTimeOffset SettledAt { get; init; }
     public NatMapping? NatMapping { get; init; }
     public bool PortMapped { get; init; }
+    public bool Relay { get; init; }
 }
 
 sealed record SavedReservation
@@ -177,6 +179,7 @@ sealed record SavedReservation
     public required IReadOnlyList<string> LanAddresses { get; init; }
     public NatMapping? NatMapping { get; init; }
     public int? MappedPort { get; init; }
+    public bool Relay { get; init; }
 }
 
 sealed record SavedUdpTicket(UInt128 Id, byte[] Secret, ulong LastSequence);

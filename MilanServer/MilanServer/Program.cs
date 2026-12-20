@@ -53,6 +53,9 @@ builder.Services.AddSingleton<RequestBudget>();
 builder.Services.AddHostedService<ExpirySweeper>();
 builder.Services.AddSingleton<DiscoveryEndpoint>();
 builder.Services.AddHostedService<UdpDiscoveryService>();
+builder.Services.AddSingleton<RelaySettings>();
+builder.Services.AddSingleton<RelayAllocator>();
+builder.Services.AddHostedService<RelayService>();
 
 builder.WebHost.ConfigureKestrel(kestrel =>
 {

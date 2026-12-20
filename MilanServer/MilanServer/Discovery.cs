@@ -36,7 +36,7 @@ public static class DiscoveryPacket
     public const byte TypeBindingResponse = 2;
     const int TagLength = 16;
 
-    static ReadOnlySpan<byte> Magic => "MLNR"u8;
+    internal static ReadOnlySpan<byte> Magic => "MLNR"u8;
 
     public readonly record struct BindingRequest(UInt128 TicketId, ulong Sequence);
 
@@ -107,14 +107,14 @@ public static class DiscoveryPacket
         BinaryPrimitives.WriteUInt64BigEndian(destination[24..32], sequence);
     }
 
-    static void ComputeTag(ReadOnlySpan<byte> data, ReadOnlySpan<byte> secret, Span<byte> tag)
+    internal static void ComputeTag(ReadOnlySpan<byte> data, ReadOnlySpan<byte> secret, Span<byte> tag)
     {
         Span<byte> full = stackalloc byte[HMACSHA256.HashSizeInBytes];
         HMACSHA256.HashData(secret, data, full);
         full[..TagLength].CopyTo(tag);
     }
 
-    static bool VerifyTag(ReadOnlySpan<byte> data, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> secret)
+    internal static bool VerifyTag(ReadOnlySpan<byte> data, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> secret)
     {
         Span<byte> expected = stackalloc byte[TagLength];
         ComputeTag(data, secret, expected);
@@ -169,7 +169,7 @@ public sealed class UdpDiscoveryService(
         return base.StartAsync(cancellationToken);
     }
 
-    static Socket Bind(int port)
+    internal static Socket Bind(int port)
     {
         Socket socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         try

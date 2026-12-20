@@ -86,14 +86,17 @@ public sealed class MatchmakingStore
     // Indexed by NatPair
     readonly long[] _joinsCompletedByNat = new long[4];
     readonly long[] _joinsFailedByNat = new long[4];
+    long _joinsCompletedViaRelay;
+    readonly RelayAllocator? _relay;
 
     // Each search's in-progress roll - reassigned by tests
     internal Func<double> InProgressRoll { get; set; } = Random.Shared.NextDouble;
 
     public MatchmakingStore(IOptions<MilanServerOptions> options, TimeProvider time, ILogger<MatchmakingStore> logger,
-        ServerNotice? notice = null, GalaxySettings? galaxy = null, SearchSettings? search = null)
+        ServerNotice? notice = null, GalaxySettings? galaxy = null, RelayAllocator? relay = null, SearchSettings? search = null)
     {
         _options = options.Value;
+        _relay = relay;
         _notice = notice;
         _galaxy = galaxy;
         _search = search;
@@ -163,6 +166,7 @@ public sealed class MatchmakingStore
                 InProgressSince = state.Phase == MatchPhase.InProgress ? now : null,
                 PublicAddress = NetworkAddresses.PublicIPv4(source),
                 ExpiresAt = now.AddSeconds(_options.LobbyLeaseSeconds),
+                Relay = request.Relay,
             };
             _lobbies.Add(lobby.Id, lobby);
             _lobbiesByInvite.Add(lobby.InviteCode, lobby);
@@ -566,6 +570,7 @@ public sealed class MatchmakingStore
             SourceKey = search.SourceKey,
             Install = search.Player.Install,
             JoinerPublicAddress = search.PublicAddress,
+            JoinerRelay = search.Request.Relay,
         }, now, out Reservation record);
         search.Reservation = record;
         search.State = SearchState.Matched;
@@ -864,6 +869,7 @@ public sealed class MatchmakingStore
                 SourceKey = sourceKey,
                 Install = install,
                 JoinerPublicAddress = NetworkAddresses.PublicIPv4(source),
+                JoinerRelay = request.Relay,
             }, now, out _);
             _invitesRedeemed++;
         }
@@ -1080,6 +1086,7 @@ public sealed class MatchmakingStore
                 SamePublicAddress = SamePublicAddress(lobby, reservation),
                 Joined = reservation.JoinedAt is not null,
                 ExpiresAt = reservation.ExpiresAt,
+                Relay = reservation.RelayOffers?.Host,
             });
         }
         return new IntroductionList(lobby.EventVersion, introductions);
@@ -1087,7 +1094,7 @@ public sealed class MatchmakingStore
 
     ReservationStatus BuildReservationStatusLocked(Reservation reservation) =>
         new(reservation.Lobby.EventVersion, HostCandidates(reservation.Lobby, reservation), SamePublicAddress(reservation.Lobby, reservation),
-            reservation.JoinedAt is not null, reservation.ExpiresAt);
+            reservation.JoinedAt is not null, reservation.ExpiresAt, reservation.RelayOffers?.Joiner);
 
     // Host confirmation may arrive before the joiner finishes loading its map. A
     // pending poll must complete as joined, rather than making a real join look expired.
@@ -1338,6 +1345,10 @@ public sealed class MatchmakingStore
             if (_reservations.TryGetValue(id, out Reservation? admitted) && admitted.Lobby == lobby && admitted.ExpiresAt > now)
             {
                 RecordJoinSuccessLocked(admitted, now);
+                if (_relay?.IsUsed(admitted.Id) == true)
+                {
+                    _joinsCompletedViaRelay++;
+                }
                 AdmitMemberLocked(admitted);
                 _joinsCompleted++;
                 _joinsCompletedByNat[(int)PairOf(lobby, admitted.NatMapping, admitted.MappedPort is not null)]++;
@@ -1369,6 +1380,7 @@ public sealed class MatchmakingStore
             JoinedAt = reservation.JoinedAt ?? _time.GetUtcNow(),
             NatMapping = reservation.NatMapping,
             PortMapped = reservation.MappedPort is not null,
+            Relay = reservation.Relay,
         };
         RemoveReservationLocked(reservation);
 
@@ -1508,6 +1520,7 @@ public sealed class MatchmakingStore
         lobby.HostKeyHash = Secrets.Hash(hostKey);
         lobby.SourceKey = newHost.SourceKey;
         lobby.HostInstall = newHost.Install;
+        lobby.Relay = newHost.Relay;
         lobby.PublicAddress = newHost.PublicAddress;
         lobby.ObservedEndpoint = null;
         _udpTickets.Remove(lobby.UdpTicketId);
@@ -1544,6 +1557,7 @@ public sealed class MatchmakingStore
                 SourceKey = joiner.SourceKey,
                 Install = joiner.Install,
                 JoinerPublicAddress = joiner.PublicAddress,
+                JoinerRelay = joiner.Relay,
                 LifetimeSeconds = _options.MigrationJoinSeconds,
                 Migration = true,
             }, now, out _);
@@ -1680,6 +1694,8 @@ public sealed class MatchmakingStore
         // ReservationSeconds when null.
         public int? LifetimeSeconds { get; init; }
         public bool Migration { get; init; }
+        // If the joiner's game can use a relay offer
+        public bool JoinerRelay { get; init; }
     }
 
     JoinReservation CreateReservationLocked(NewReservation request, DateTimeOffset now, out Reservation record)
@@ -1697,7 +1713,12 @@ public sealed class MatchmakingStore
             TraversalKey = Secrets.NewKey(),
             ExpiresAt = now.AddSeconds(request.LifetimeSeconds ?? _options.ReservationSeconds),
             Migration = request.Migration,
+            Relay = request.JoinerRelay,
         };
+        if (lobby.Relay && request.JoinerRelay && _relay is not null)
+        {
+            record.RelayOffers = _relay.TryAllocate(record.Id, now);
+        }
         _reservations.Add(record.Id, record);
         lobby.Reservations.Add(record);
         UdpTicket udpTicket = NewUdpTicketLocked(lobby, record, out UInt128 ticketId);
@@ -1726,6 +1747,7 @@ public sealed class MatchmakingStore
             ExpiresAt = record.ExpiresAt,
             UdpTicket = udpTicket,
             TraversalKey = record.TraversalKey,
+            Relay = record.RelayOffers?.Joiner,
         };
     }
 
@@ -2262,6 +2284,9 @@ public sealed class MatchmakingStore
 
     static int PlayedEnemyId(LobbySnapshot state) => state.ResolvedEnemyId is > 0 ? state.ResolvedEnemyId.Value : state.EnemyModeId;
 
+    // Reported waves only - WaveOf's time-based guess is fine for ranking but not for showing players
+    static int ReportedWave(LobbySnapshot state) => state.Phase == MatchPhase.Lobby ? 0 : Math.Max(0, state.WaveNumber);
+
     ServerStats BuildStatsLocked(DateTimeOffset now)
     {
         int lobbies = 0, players = 0, capacity = 0;
@@ -2399,6 +2424,9 @@ public sealed class MatchmakingStore
             JoinsFailedBothDependent = _joinsFailedByNat[(int)NatPair.BothDependent],
             JoinsCompletedNatUnknown = _joinsCompletedByNat[(int)NatPair.Unknown],
             JoinsFailedNatUnknown = _joinsFailedByNat[(int)NatPair.Unknown],
+            RelaySessionsAllocated = _relay?.Totals.Allocated ?? 0,
+            RelaySessionsUsed = _relay?.Totals.Used ?? 0,
+            JoinsCompletedViaRelay = _joinsCompletedViaRelay,
         };
         StatsDetails details = new()
         {
@@ -2433,6 +2461,7 @@ public sealed class MatchmakingStore
                 Joiners = natJoiners.ToCounts(),
                 Searching = natSearching.ToCounts(),
             },
+            Relay = _relay is { HasPorts: true } ? _relay.Stats(now) : null,
         };
         return new ServerStats
         {
@@ -2556,6 +2585,8 @@ public sealed class MatchmakingStore
             _lobbiesExpired += expiredLobbies;
             SweepPresenceLocked(now);
             SamplePeaksLocked(now);
+            _relay?.Sweep(now, id => _reservations.ContainsKey(id) ? RelayOwner.Pending
+                : _members.ContainsKey(id) ? RelayOwner.Member : RelayOwner.Gone);
         }
 
         if (expiredLobbies > 0)
@@ -2675,6 +2706,7 @@ public sealed class MatchmakingStore
             SettledMembers = [.. lobby.SettledMembers.Where(m => m.Outcome == MigrationState.HostAlive).Select(SaveMember)],
             Reservations = [.. lobby.Reservations.Where(r => r.ExpiresAt > now).Select(SaveReservationLocked)],
             Departures = [.. lobby.Departures.Select(d => new SavedDeparture(d.MemberId, d.Install, d.SourceKey, d.At, d.Kicked))],
+            Relay = lobby.Relay,
         };
     }
 
@@ -2697,6 +2729,7 @@ public sealed class MatchmakingStore
             LanAddresses = [.. reservation.LanAddresses],
             NatMapping = reservation.NatMapping,
             MappedPort = reservation.MappedPort,
+            Relay = reservation.Relay,
         };
     }
 
@@ -2713,6 +2746,7 @@ public sealed class MatchmakingStore
             SettledAt = member.SettledAt,
             NatMapping = member.NatMapping,
             PortMapped = member.PortMapped,
+            Relay = member.Relay,
         };
     }
 
@@ -2761,6 +2795,7 @@ public sealed class MatchmakingStore
                 HostConfirmedAliveAt = ShiftOptional(s.HostConfirmedAliveAt),
                 LastJoinedAt = ShiftOptional(s.LastJoinedAt),
                 LastProbeAt = Shift(s.LastProbeAt),
+                Relay = s.Relay,
             };
             lobby.ReplacedHostKeyHashes.AddRange(s.ReplacedHostKeyHashes);
             foreach ((string joiner, DateTimeOffset at) in s.JoinFailures)
@@ -2818,6 +2853,7 @@ public sealed class MatchmakingStore
                     LanAddresses = [.. r.LanAddresses],
                     NatMapping = r.NatMapping,
                     MappedPort = r.MappedPort,
+                    Relay = r.Relay,
                 };
                 if (r.UdpTicket is { } ticket)
                 {
@@ -2842,6 +2878,7 @@ public sealed class MatchmakingStore
             SettledAt = Shift(m.SettledAt),
             NatMapping = m.NatMapping,
             PortMapped = m.PortMapped,
+            Relay = m.Relay,
         };
 
         int count = 0;
@@ -3274,6 +3311,9 @@ public sealed class MatchmakingStore
         /// List of players who have left the lobby
         /// </summary>
         public List<Departure> Departures { get; } = [];
+
+        // If the current host's game can bind relay offers
+        public bool Relay { get; set; }
     }
 
     /// <summary>
@@ -3342,6 +3382,7 @@ public sealed class MatchmakingStore
         public bool PortMapped { get; set; }
         public HostHandoff? Handoff { get; set; }
         public JoinReservation? Reservation { get; set; }
+        public bool Relay { get; init; }
     }
 
     sealed class Reservation
@@ -3365,6 +3406,10 @@ public sealed class MatchmakingStore
         public List<string> LanAddresses { get; set; } = [];
         public NatMapping? NatMapping { get; set; }
         public int? MappedPort { get; set; }
+        // If the joiner's game can use a relay offer.
+        // RelayOffers is the session, when there is one
+        public bool Relay { get; init; }
+        public RelayOffers? RelayOffers { get; set; }
     }
 
     // The secret stays in plain form because the server must compute HMACs with it.

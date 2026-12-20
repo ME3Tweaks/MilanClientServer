@@ -137,7 +137,13 @@ public sealed record LobbySnapshot
     public int? MappedPort { get; init; }
 }
 
-public sealed record CreateLobbyRequest(string GameVersion, LobbySnapshot State);
+// Relay is true when the host can bind a relay offer
+public sealed record CreateLobbyRequest(string GameVersion, LobbySnapshot State, bool Relay = false);
+
+// Offer for a relay connection.
+// Includes the server UDP port to bind from the game socket, and the
+// session's 16-byte ID and 32-byte HMAC secret, both base64url. The server is the remote address.
+public sealed record RelayOffer(int Port, string SessionId, string Secret);
 
 // Credentials for UDP endpoint discovery (see Discovery.cs): a 16-byte ticket ID and
 // a 32-byte HMAC secret, both base64url. The server's UDP port is in /v1/info.
@@ -176,6 +182,7 @@ public sealed record SearchRequest
     public bool? ExpandedLobbies { get; init; }
     public NatMapping? NatMapping { get; init; }
     public bool PortMapped { get; init; }
+    public bool Relay { get; init; }
 }
 
 // ExpectedGameVersion is Milan:ExpectedGameVersion when the search's version differs from it,
@@ -190,7 +197,7 @@ public sealed record SearchStatus(
     int PollAfterMilliseconds,
     JoinReservation? Reservation = null);
 
-public sealed record RedeemInviteRequest(string InviteCode, string GameVersion);
+public sealed record RedeemInviteRequest(string InviteCode, string GameVersion, bool Relay = false);
 
 public sealed record EndpointCandidate(string Address, int Port, CandidateKind Kind);
 
@@ -220,6 +227,8 @@ public sealed record JoinReservation
     public required DateTimeOffset ExpiresAt { get; init; }
     public required UdpTicket UdpTicket { get; init; }
     public required string TraversalKey { get; init; }
+    // The joiner's side of a relay session, when host and joiner both support one and the server has room
+    public RelayOffer? Relay { get; init; }
 }
 
 // Joiner-reported once its game socket exists, so the host can also try the LAN path. Sent
@@ -234,7 +243,8 @@ public sealed record ReservationStatus(
     IReadOnlyList<EndpointCandidate> HostCandidates,
     bool SamePublicAddress,
     bool Joined,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    RelayOffer? Relay = null);
 
 public sealed record Introduction
 {
@@ -244,6 +254,8 @@ public sealed record Introduction
     public required bool SamePublicAddress { get; init; }
     public required bool Joined { get; init; }
     public required DateTimeOffset ExpiresAt { get; init; }
+    // The host's side of this joiner's relay session
+    public RelayOffer? Relay { get; init; }
 }
 
 // Every live reservation for the lobby, not just changed ones.
@@ -363,9 +375,16 @@ public sealed record StatsDetails
     public IReadOnlyList<LobbyGroup>? LobbyGroups { get; init; }
     // NAT mappings games reported, for live lobbies and searches
     public NatStats? Nat { get; init; }
+    // Null when the relay is off
+    public RelayStats? Relay { get; init; }
 }
 
-// ActiveSessions carried game traffic in the last 30 seconds ( the players relayed right now.
+// Bytes are outbound relay traffic this calendar month (UTC), counting IP and UDP headers.
+// ActiveSessions carried game traffic in the last 30 seconds (the players relayed right now).
+// Shown once the relay's ports are bound; Enabled is whether new joins get a relay now.
+public sealed record RelayStats(bool Enabled, int Sessions, int ActiveSessions, int FreeSessions, long BytesThisMonth, long SoftCapBytes,
+    long HardCapBytes, long DeniedForCap, long DeniedForPorts);
+
 public sealed record NatStats
 {
     // One per lobby
@@ -426,6 +445,10 @@ public sealed record StatsTotals
     public long JoinsFailedBothDependent { get; init; }
     public long JoinsCompletedNatUnknown { get; init; }
     public long JoinsFailedNatUnknown { get; init; }
+    // Relay sessions offered, those that carried game traffic both ways, and joins completed through one
+    public long RelaySessionsAllocated { get; init; }
+    public long RelaySessionsUsed { get; init; }
+    public long JoinsCompletedViaRelay { get; init; }
     // Hosting, search, and invite requests refused for a version in BlockedGameVersions
     public long BlockedVersionRequests { get; init; }
 }

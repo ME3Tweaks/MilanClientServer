@@ -107,6 +107,54 @@ public sealed class MilanServerOptions
     /// Deprioritization stats for lobbies
     /// </summary>
     public MilanReachabilityOptions Reachability { get; set; } = new();
+
+    // UDP relay for joins that NAT traversal cannot connect
+    public MilanRelayOptions Relay { get; set; } = new();
+}
+
+/// <summary>
+/// The startup part of the "Milan:Relay" section. Each relay session holds two ports from the range: one faces the host, one the joiner.
+/// The ports are bound when the relay is first turned on.
+/// </summary>
+public sealed class MilanRelayOptions
+{
+    /// <summary>
+    /// Inclusive port range, two ports per session. A start of 0 binds PortRangeEnd ephemeral ports (for tests).
+    /// </summary>
+    public int PortRangeStart { get; set; } = 5100;
+    public int PortRangeEnd { get; set; } = 5299;
+
+    /// <summary>
+    /// This month's byte count, kept across restarts, relative to the server's folder. Empty keeps it in memory only.
+    /// </summary>
+    public string UsageFile { get; set; } = "";
+}
+
+/// <summary>
+/// The live part of the "Milan:Relay" section (see RelaySettings)
+/// </summary>
+public sealed class MilanLiveRelayOptions
+{
+    /// <summary>
+    /// Offer relays to new joins. Turning this off leaves sessions already running alone.
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>
+    /// A joined session is freed after this long without game traffic
+    /// </summary>
+    public int IdleSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// Outbound relay traffic per calendar month (UTC). Past the soft cap no new sessions start, past the hard cap nothing is forwarded.
+    /// </summary>
+    public double MonthlyCapGigabytes { get; set; } = 700;
+    public double HardCapGigabytes { get; set; } = 735;
+
+    /// <summary>
+    /// Per session and direction, packets over it are dropped
+    /// </summary>
+    public int MaxSessionBytesPerSecond { get; set; } = 64 * 1024;
 }
 
 /// <summary>
@@ -162,6 +210,7 @@ public sealed class MilanLiveOptions
     public string[] BlockedGameVersions { get; set; } = [];
     public MilanNoticeOptions Notice { get; set; } = new();
     public MilanLiveStatsOptions Stats { get; set; } = new();
+    public MilanLiveRelayOptions Relay { get; set; } = new();
 
     // Offsets from search start at which quick match widens to any map, then any enemy (see SearchSettings).
     public int MapWidenSeconds { get; set; } = 30;
@@ -422,6 +471,26 @@ public sealed class MilanServerOptionsValidator : IValidateOptions<MilanServerOp
         {
             errors.Add("Reachability:JoinerFailureLimit must be at least 2 and Reachability:UnprovenPendingJoins at least 1.");
         }
+        // Checked even while the relay is off, since it can be turned on without a restart
+        MilanRelayOptions relay = options.Relay;
+        if (relay.PortRangeStart == 0)
+        {
+            if (relay.PortRangeEnd is < 2 or > 64 || relay.PortRangeEnd % 2 != 0)
+            {
+                errors.Add("Relay:PortRangeEnd must be an even number from 2 to 64 when Relay:PortRangeStart is 0.");
+            }
+        }
+        else if (relay.PortRangeStart is < 1024 or > 65535 || relay.PortRangeEnd > 65535 || relay.PortRangeEnd - relay.PortRangeStart < 1)
+        {
+            errors.Add("Relay:PortRangeStart and Relay:PortRangeEnd must span at least two ports from 1024 to 65535.");
+        }
+        else if (InRelayRange(options.UdpPort) || (options.NatTestEnabled && InRelayRange(options.NatTestPort)))
+        {
+            errors.Add("The Relay port range must not include UdpPort or NatTestPort.");
+        }
+
+        bool InRelayRange(int port) => port >= relay.PortRangeStart && port <= relay.PortRangeEnd;
+
         // The game only sends keys it can put in an HTTP header unchanged.
         if (options.AccessKey.Length > 256 || options.AccessKey.Any(c => c is <= ' ' or >= '\x7F'))
         {
