@@ -2272,6 +2272,7 @@ public sealed class MatchmakingStore
         Dictionary<int, int> difficulties = [];
         Dictionary<int, int> maps = [];
         Dictionary<int, int> enemies = [];
+        Dictionary<int, int> waves = [];
         Dictionary<int, (int Lobbies, int Players)> publicFill = [];
         Dictionary<LobbyGroup, int> groups = [];
         NatTally natHosts = new(), natJoiners = new(), natSearching = new();
@@ -2297,6 +2298,11 @@ public sealed class MatchmakingStore
             int enemyId = PlayedEnemyId(state);
             maps[mapId] = maps.GetValueOrDefault(mapId) + 1;
             enemies[enemyId] = enemies.GetValueOrDefault(enemyId) + 1;
+            int wave = ReportedWave(state);
+            if (state.Phase != MatchPhase.Lobby)
+            {
+                waves[wave] = waves.GetValueOrDefault(wave) + 1;
+            }
             capacity += state.MaxPlayers;
             // What a search can match
             bool open = !state.IsPrivate && state.Joinable && lobby.Migration is null && IsSearchableSize(state) && Occupancy(lobby, now) < state.MaxPlayers;
@@ -2308,6 +2314,7 @@ public sealed class MatchmakingStore
                 DifficultyId = state.DifficultyId,
                 MapId = mapId,
                 EnemyId = enemyId,
+                Wave = wave,
                 MaxPlayers = state.MaxPlayers,
                 PlayerCount = state.PlayerCount,
             };
@@ -2416,6 +2423,7 @@ public sealed class MatchmakingStore
             LobbiesByDifficulty = difficulties.OrderBy(d => d.Key).ToDictionary(d => d.Key, d => d.Value),
             LobbiesByMap = maps.OrderBy(m => m.Key).ToDictionary(m => m.Key, m => m.Value),
             LobbiesByEnemy = enemies.OrderBy(e => e.Key).ToDictionary(e => e.Key, e => e.Value),
+            LobbiesByWave = waves.OrderBy(w => w.Key).ToDictionary(w => w.Key, w => w.Value),
             PublicFillBySize = publicFill.OrderBy(f => f.Key).ToDictionary(f => f.Key, f => new LobbySizeFill(f.Value.Lobbies,
                 f.Value.Players, f.Key * f.Value.Lobbies, Math.Round(100.0 * f.Value.Players / (f.Key * f.Value.Lobbies), 1))),
             LobbyGroups = groups.Select(g => g.Key with { Lobbies = g.Value }).ToArray(),

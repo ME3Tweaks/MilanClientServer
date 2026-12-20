@@ -355,6 +355,8 @@ public sealed record StatsDetails
     // All lobbies keyed by the map and enemy being played
     public IReadOnlyDictionary<int, int>? LobbiesByMap { get; init; }
     public IReadOnlyDictionary<int, int>? LobbiesByEnemy { get; init; }
+    // Matches past the lobby keyed by the wave the host reported. Set to 0 when it has not reported one
+    public IReadOnlyDictionary<int, int>? LobbiesByWave { get; init; }
     // Public lobbies keyed by MaxPlayers, with how full that set is right now
     public IReadOnlyDictionary<int, LobbySizeFill>? PublicFillBySize { get; init; }
     // All lobbies, one entry per combination in use
@@ -363,6 +365,7 @@ public sealed record StatsDetails
     public NatStats? Nat { get; init; }
 }
 
+// ActiveSessions carried game traffic in the last 30 seconds ( the players relayed right now.
 public sealed record NatStats
 {
     // One per lobby
@@ -392,6 +395,8 @@ public sealed record LobbyGroup
     public required int DifficultyId { get; init; }
     public required int MapId { get; init; }
     public required int EnemyId { get; init; }
+    // 0 in the lobby, or when the host has not reported a wave
+    public required int Wave { get; init; }
     public required int MaxPlayers { get; init; }
     public required int PlayerCount { get; init; }
     public int Lobbies { get; init; }
