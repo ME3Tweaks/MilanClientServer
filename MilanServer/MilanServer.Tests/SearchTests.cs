@@ -50,7 +50,7 @@ public sealed class SearchTests : StoreTestBase
         CreateSearchResponse search = StartSearch(map: 5, enemy: 3, difficulty: 2);
         Assert.Equal((SearchState.Searching, SearchStage.Exact), (search.Status.State, search.Status.Stage));
 
-        Advance(Options.MapWidenSeconds - 1);
+        Advance(Timings.Current.MapWidenSeconds - 1);
         Assert.Equal(SearchState.Searching, Poll(search).State);
 
         Advance(1);
@@ -66,10 +66,10 @@ public sealed class SearchTests : StoreTestBase
         Host(State(map: 5, enemy: 3, difficulty: 3), from: OtherJoinerIp);
 
         CreateSearchResponse search = StartSearch(map: 5, enemy: 3, difficulty: 2);
-        Advance(Options.MapWidenSeconds);
+        Advance(Timings.Current.MapWidenSeconds);
         Assert.Equal((SearchState.Searching, SearchStage.AnyMap), (Poll(search).State, Poll(search).Stage));
 
-        Advance(Options.EnemyWidenSeconds - Options.MapWidenSeconds);
+        Advance(Timings.Current.EnemyWidenSeconds - Timings.Current.MapWidenSeconds);
         SearchStatus anyEnemy = Poll(search);
         Assert.Equal((SearchState.Matched, SearchStage.AnyMapAndEnemy), (anyEnemy.State, anyEnemy.Stage));
         Assert.Equal(otherEnemy.LobbyId, anyEnemy.Reservation?.Lobby.LobbyId);
@@ -104,7 +104,7 @@ public sealed class SearchTests : StoreTestBase
         CreateSearchResponse search = StartSearch(map: 5, enemy: 3, difficulty: 2);
         Assert.Equal(SearchState.Searching, search.Status.State);
 
-        Advance(Options.MapWidenSeconds);
+        Advance(Timings.Current.MapWidenSeconds);
         Assert.Equal(SearchState.Matched, Poll(search).State);
     }
 
@@ -133,7 +133,7 @@ public sealed class SearchTests : StoreTestBase
     }
 
     [Fact]
-    public void InProgressMatches_WaitWhileAnyLobbyIsOpen()
+    public void InProgressMatches_WaitWhileAnyLobbyIsOpen_LessForAPickedMap()
     {
         Store.InProgressRoll = () => 1;
         CreateLobbyResponse match = Host(State(phase: MatchPhase.InProgress, wave: 2));
@@ -142,11 +142,42 @@ public sealed class SearchTests : StoreTestBase
         CreateSearchResponse search = StartSearch(map: 5, difficulty: 2);
         Assert.Equal(SearchState.Searching, search.Status.State);
 
-        Advance(Options.InProgressAfterSeconds - 1);
+        Advance(Timings.Current.SpecificInProgressAfterSeconds - 1);
+        // The next poll is asked for when the hold ends, not a full poll interval later.
+        SearchStatus waiting = Poll(search);
+        Assert.Equal((SearchState.Searching, 1000), (waiting.State, waiting.PollAfterMilliseconds));
+
+        Advance(1);
+        Assert.Equal(match.LobbyId, Poll(search).Reservation?.Lobby.LobbyId);
+    }
+
+    [Fact]
+    public void InProgressMatches_WaitLonger_ForASearchOnAnyMapAndEnemy()
+    {
+        Store.InProgressRoll = () => 1;
+        CreateLobbyResponse match = Host(State(phase: MatchPhase.InProgress, wave: 2));
+        // A lobby nobody has joined takes one joiner at a time, so it is open to the next search but cannot take it yet.
+        CreateLobbyResponse lobby = Host(from: OtherJoinerIp);
+        Assert.Equal(lobby.LobbyId, StartSearch(from: HostIp).Status.Reservation?.Lobby.LobbyId);
+
+        CreateSearchResponse search = StartSearch();
+        Advance(Timings.Current.InProgressAfterSeconds - 1);
         Assert.Equal(SearchState.Searching, Poll(search).State);
 
         Advance(1);
         Assert.Equal(match.LobbyId, Poll(search).Reservation?.Lobby.LobbyId);
+    }
+
+    [Fact]
+    public void Timings_ApplyWithoutARestart()
+    {
+        Host(State(map: 6));
+        CreateSearchResponse search = StartSearch(map: 5);
+        Assert.Equal(SearchState.Searching, search.Status.State);
+
+        Live.Change(new MilanLiveOptions { MapWidenSeconds = 5, EnemyWidenSeconds = 10 });
+        Advance(5);
+        Assert.Equal(SearchState.Matched, Poll(search).State);
     }
 
     [Fact]
@@ -263,7 +294,7 @@ public sealed class SearchTests : StoreTestBase
         Host(State(players: 2, phase: MatchPhase.InProgress, wave: 1), from: OtherJoinerIp);
 
         CreateSearchResponse search = StartSearch(map: 5);
-        Advance(Options.InProgressAfterSeconds - 1);
+        Advance(Timings.Current.SpecificInProgressAfterSeconds - 1);
         Assert.Equal(SearchState.Searching, Poll(search).State);
         Assert.Equal(1, draws);
     }
@@ -272,7 +303,7 @@ public sealed class SearchTests : StoreTestBase
     public void Ranking_PrefersOriginalFiltersAfterWidening()
     {
         CreateSearchResponse search = StartSearch(map: 5, enemy: 3, difficulty: 2);
-        Advance(Options.EnemyWidenSeconds);
+        Advance(Timings.Current.EnemyWidenSeconds);
 
         Host(State(map: 6, enemy: 4, players: 3));
         Host(State(map: 6, enemy: 3, players: 2), from: JoinerIp);
@@ -303,10 +334,10 @@ public sealed class SearchTests : StoreTestBase
         // Not after widening, and not before the search runs out.
         CreateSearchResponse search = StartSearch(expanded: false);
         Assert.Equal(SearchState.Searching, search.Status.State);
-        Advance(Options.EnemyWidenSeconds);
+        Advance(Timings.Current.EnemyWidenSeconds);
         SearchStatus widened = Poll(search);
         Assert.Equal((SearchState.Searching, SearchStage.AnyMapAndEnemy), (widened.State, widened.Stage));
-        Advance(Options.SearchSeconds - Options.EnemyWidenSeconds);
+        Advance(Options.SearchSeconds - Timings.Current.EnemyWidenSeconds);
         Assert.Equal(SearchState.NoMatch, Poll(search).State);
     }
 

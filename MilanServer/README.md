@@ -86,11 +86,13 @@ command-line arguments override the file.
 | `LobbyLeaseSeconds` | 60 | A lobby expires this long after its last report. Must exceed `HeartbeatSeconds` |
 | `ReservationSeconds` | 30 | How long a joiner's reserved slot is held |
 | `SearchSeconds` | 120 | Quick-match search length |
-| `MapWidenSeconds` | 30 | Search widens to any map after this |
-| `EnemyWidenSeconds` | 60 | Search widens to any enemy after this |
-| `InProgressAfterSeconds` | 10 | Delay before matches in progress are offered, when open lobbies exist |
-| `PreferredPartySize` | 4 | Quick match fills lobbies up to this many players first (0 turns this off) |
-| `PartySizeWidenSeconds` | 15 | Delay before lobbies past `PreferredPartySize` are offered (none with `expandedLobbies: true`) |
+| `MapWidenSeconds` | 30 | Search widens to any map after this. Live |
+| `EnemyWidenSeconds` | 60 | Search widens to any enemy after this. Live |
+| `InProgressAfterSeconds` | 10 | Delay before matches in progress are offered, when open lobbies exist. Live |
+| `SpecificInProgressAfterSeconds` | 5 | The same delay when the player picked a map or an enemy. Live |
+| `InProgressChancePercent` | 33 | Chance a search puts a short-handed match in wave 1 ahead of open lobbies (halved at 3 players, none at 4+) |
+| `InProgressChanceDropPerWave` | 7 | Percentage points that chance drops each wave after the first |
+| `EstimatedWaveSeconds` | 110 | Wave length assumed when the host does not report its wave (a 20-minute match over 11 waves) |
 | `MaxSearchLobbySize` | 8 | Lobbies with more slots than this are invite-only (0 means no limit) |
 | `SearchPollMilliseconds` | 2000 | Search poll interval suggested to clients (at least 100) |
 | `LongPollSeconds` | 25 | Longest a long poll waits (1-120) |
@@ -99,7 +101,10 @@ command-line arguments override the file.
 | `MigrationJoinSeconds` | 90 | Time members have to join the new host |
 | `DiscoveryMinIntervalMilliseconds` | 200 | Minimum gap between accepted UDP requests per ticket |
 
-Search timings must satisfy `MapWidenSeconds <= EnemyWidenSeconds <= SearchSeconds`.
+Settings marked Live also apply from `config/milan.json` with no restart. Search timings must satisfy
+`MapWidenSeconds <= EnemyWidenSeconds <= SearchSeconds`, and both delays must be at most `SearchSeconds`;
+a bad value is ignored with a warning and the last good one stays in effect. Widening changes apply to
+searches already running, delay changes to searches that start afterwards.
 
 ### Capacity and rate limits
 

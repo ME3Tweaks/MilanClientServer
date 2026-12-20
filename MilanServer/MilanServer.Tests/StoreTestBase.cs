@@ -17,10 +17,15 @@ public abstract class StoreTestBase
     // The live settings (config/milan.json); Live.Change edits them while the store runs.
     protected LiveOptions Live { get; } = new(new MilanLiveOptions());
 
+    // Widening and the hold on matches in progress, from Live.
+    SearchSettings? _timings;
+    protected SearchSettings Timings =>
+        _timings ??= new SearchSettings(Live, Microsoft.Extensions.Options.Options.Create(Options), NullLogger<SearchSettings>.Instance);
+
     MatchmakingStore? _store;
     protected MatchmakingStore Store =>
         _store ??= new MatchmakingStore(Microsoft.Extensions.Options.Options.Create(Options), Time, NullLogger<MatchmakingStore>.Instance,
-            new ServerNotice(Live, NullLogger<ServerNotice>.Instance));
+            new ServerNotice(Live, NullLogger<ServerNotice>.Instance), search: Timings);
 
     protected static LobbySnapshot State(
         long revision = 1,

@@ -45,6 +45,7 @@ builder.Services.AddOptions<MilanLiveOptions>().Bind(builder.Configuration.GetSe
 builder.Services.AddSingleton(liveConfig);
 builder.Services.AddSingleton<ServerNotice>();
 builder.Services.AddSingleton<GalaxySettings>();
+builder.Services.AddSingleton<SearchSettings>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<MatchmakingStore>();
 builder.Services.AddSingleton<StoreStateFile>();

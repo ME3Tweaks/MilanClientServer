@@ -34,6 +34,10 @@ public sealed class MatchmakingStore
     readonly MilanServerOptions _options;
     readonly ServerNotice? _notice;
     readonly GalaxySettings? _galaxy;
+    readonly SearchSettings? _search;
+
+    // Read once per request, so one evaluation sees one set of timings.
+    SearchSettings.Values Timings => _search?.Current ?? SearchSettings.DefaultValues;
     readonly TimeProvider _time;
     readonly ILogger<MatchmakingStore> _logger;
 
@@ -87,11 +91,12 @@ public sealed class MatchmakingStore
     internal Func<double> InProgressRoll { get; set; } = Random.Shared.NextDouble;
 
     public MatchmakingStore(IOptions<MilanServerOptions> options, TimeProvider time, ILogger<MatchmakingStore> logger,
-        ServerNotice? notice = null, GalaxySettings? galaxy = null)
+        ServerNotice? notice = null, GalaxySettings? galaxy = null, SearchSettings? search = null)
     {
         _options = options.Value;
         _notice = notice;
         _galaxy = galaxy;
+        _search = search;
         _time = time;
         _logger = logger;
         _startedAt = time.GetUtcNow();
@@ -383,10 +388,10 @@ public sealed class MatchmakingStore
                 InProgressRoll = InProgressRoll(),
             };
             // With no open lobby at the player's difficulty, matches in progress qualify at
-            // once. Otherwise the lobbies get InProgressAfterSeconds first, even if their map
-            // or enemy does not fit yet.
+            // once. Otherwise the lobbies get the hold first, even if their map or enemy does not fit yet.
+            int hold = Timings.InProgressAfter(request);
             search.InProgressFrom = _lobbies.Values.Any(l => l.State.Phase == MatchPhase.Lobby && IsOpenTo(l, search, now))
-                ? now.AddSeconds(_options.InProgressAfterSeconds)
+                ? now.AddSeconds(hold)
                 : now;
             _searches.Add(search.Id, search);
             _searchesStarted++;
@@ -409,7 +414,7 @@ public sealed class MatchmakingStore
                 search.Id, request.GameVersion, expectedVersion is null ? "" : $" (server expects {expectedVersion})",
                 request.MapId, request.EnemyModeId, request.DifficultyId, request.Widen,
                 request.ExpandedLobbies switch { true => "included", false => "excluded", null => "not sent" },
-                search.InProgressFrom == now ? "allowed now (no open lobby)" : $"allowed after {_options.InProgressAfterSeconds} s (lobbies open)",
+                search.InProgressFrom == now ? "allowed now (no open lobby)" : $"allowed after {hold} s (lobbies open)",
                 search.InProgressRoll);
 
             Outcome<SearchStatus> status = EvaluateSearchLocked(search, now);
@@ -464,14 +469,35 @@ public sealed class MatchmakingStore
         return null;
     }
 
-    public static SearchStage StageAt(TimeSpan elapsed, bool widen, MilanServerOptions options)
+    public static SearchStage StageAt(TimeSpan elapsed, bool widen, SearchSettings.Values timings)
     {
-        if (!widen || elapsed < TimeSpan.FromSeconds(options.MapWidenSeconds))
+        if (!widen || elapsed < TimeSpan.FromSeconds(timings.MapWidenSeconds))
         {
             return SearchStage.Exact;
         }
 
-        return elapsed < TimeSpan.FromSeconds(options.EnemyWidenSeconds) ? SearchStage.AnyMap : SearchStage.AnyMapAndEnemy;
+        return elapsed < TimeSpan.FromSeconds(timings.EnemyWidenSeconds) ? SearchStage.AnyMap : SearchStage.AnyMapAndEnemy;
+    }
+
+    // SearchPollMilliseconds, cut short so the next poll lands when the hold on matches in progress ends or the search widens.
+    int PollAfterMilliseconds(Search search, SearchSettings.Values timings, DateTimeOffset now)
+    {
+        TimeSpan wait = TimeSpan.FromMilliseconds(_options.SearchPollMilliseconds);
+        void Before(DateTimeOffset at)
+        {
+            if (at > now && at - now < wait)
+            {
+                wait = at - now;
+            }
+        }
+
+        Before(search.InProgressFrom);
+        if (search.Request.Widen)
+        {
+            Before(search.CreatedAt.AddSeconds(timings.MapWidenSeconds));
+            Before(search.CreatedAt.AddSeconds(timings.EnemyWidenSeconds));
+        }
+        return Math.Max(100, (int)Math.Ceiling(wait.TotalMilliseconds));
     }
 
     Outcome<SearchStatus> EvaluateSearchLocked(Search search, DateTimeOffset now)
@@ -481,7 +507,8 @@ public sealed class MatchmakingStore
             return search.Result!;
         }
 
-        SearchStage stage = StageAt(now - search.CreatedAt, search.Request.Widen, _options);
+        SearchSettings.Values timings = Timings;
+        SearchStage stage = StageAt(now - search.CreatedAt, search.Request.Widen, timings);
         if (now >= search.Deadline)
         {
             // No automatic lobby creation: the client reports "no match found".
@@ -523,7 +550,7 @@ public sealed class MatchmakingStore
 
         if (best is null)
         {
-            return new SearchStatus(SearchState.Searching, stage, search.Deadline, _options.SearchPollMilliseconds);
+            return new SearchStatus(SearchState.Searching, stage, search.Deadline, PollAfterMilliseconds(search, timings, now));
         }
 
         if (CountReservationsFrom(search.SourceKey, now) >= _options.MaxReservationsPerAddress)

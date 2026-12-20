@@ -14,13 +14,7 @@ public sealed class MilanServerOptions
     public int LobbyLeaseSeconds { get; set; } = 60;
     public int ReservationSeconds { get; set; } = 30;
     public int SearchSeconds { get; set; } = 120;
-    // Offsets from search start at which quick match widens to any map, then any enemy.
-    public int MapWidenSeconds { get; set; } = 30;
-    public int EnemyWidenSeconds { get; set; } = 60;
-    // When a search starts while any lobby at the player's difficulty is open to them,
-    // matches already in progress join its candidates this long afterwards, so the
-    // lobbies get the first chance. With no such lobby, they are candidates straight away.
-    public int InProgressAfterSeconds { get; set; } = 10;
+    // Widening and the hold on matches in progress are live settings (MilanLiveOptions).
     // Chance (percent out of 100) a search puts a short-handed match in its first wave ahead of open lobbies
     public int InProgressChancePercent { get; set; } = 33;
     // Percentage points that chance drops for each wave after the first
@@ -168,6 +162,15 @@ public sealed class MilanLiveOptions
     public string[] BlockedGameVersions { get; set; } = [];
     public MilanNoticeOptions Notice { get; set; } = new();
     public MilanLiveStatsOptions Stats { get; set; } = new();
+
+    // Offsets from search start at which quick match widens to any map, then any enemy (see SearchSettings).
+    public int MapWidenSeconds { get; set; } = 30;
+    public int EnemyWidenSeconds { get; set; } = 60;
+    // When a search starts while any lobby at the player's difficulty is open to them, matches in progress
+    // join its candidates this long afterwards, so the lobbies get the first chance. Otherwise they qualify at once.
+    public int InProgressAfterSeconds { get; set; } = 10;
+    // The same hold for a player who picked a map or an enemy.
+    public int SpecificInProgressAfterSeconds { get; set; } = 5;
 }
 
 /// <summary>
@@ -286,16 +289,9 @@ public sealed class MilanServerOptionsValidator : IValidateOptions<MilanServerOp
             errors.Add("ReservationSeconds must be at least 1.");
         }
 
-        if (options.MapWidenSeconds < 0
-            || options.EnemyWidenSeconds < options.MapWidenSeconds
-            || options.SearchSeconds < options.EnemyWidenSeconds
-            || options.SearchSeconds < 1)
+        if (options.SearchSeconds < 1)
         {
-            errors.Add("Search timings must satisfy 0 <= MapWidenSeconds <= EnemyWidenSeconds <= SearchSeconds, with SearchSeconds >= 1.");
-        }
-        if (options.InProgressAfterSeconds < 0 || options.InProgressAfterSeconds > options.SearchSeconds)
-        {
-            errors.Add("InProgressAfterSeconds must be between 0 and SearchSeconds.");
+            errors.Add("SearchSeconds must be at least 1.");
         }
 
         if (options.InProgressChancePercent is < 0 or > 100 || options.InProgressChanceDropPerWave is < 0 or > 100)

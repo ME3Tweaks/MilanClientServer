@@ -164,13 +164,9 @@ public sealed class LobbyTests : StoreTestBase
     }
 
     [Fact]
-    public void Options_RejectBadWideningOrder()
+    public void Options_RejectAnEmptySearch()
     {
-        MilanServerOptions options = new() { MapWidenSeconds = 70, EnemyWidenSeconds = 60 };
-        MilanServerOptions lateInProgress = new() { InProgressAfterSeconds = 121 };
-
-        Assert.True(new MilanServerOptionsValidator().Validate(null, options).Failed);
-        Assert.True(new MilanServerOptionsValidator().Validate(null, lateInProgress).Failed);
+        Assert.True(new MilanServerOptionsValidator().Validate(null, new MilanServerOptions { SearchSeconds = 0 }).Failed);
         Assert.True(new MilanServerOptionsValidator().Validate(null, new MilanServerOptions()).Succeeded);
     }
 }
