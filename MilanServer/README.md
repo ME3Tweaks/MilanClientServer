@@ -19,8 +19,9 @@ dotnet run --project MilanServer -- --urls http://0.0.0.0:5080
 ```
 
 Without `--urls` (or `ASPNETCORE_URLS`), the server listens on `localhost:5000` only. UDP
-endpoint discovery listens on port 5081 (`UdpPort`). Clients learn that port from the server,
-so any firewall or port mapping must keep the same number.
+endpoint discovery listens on port 5081 (`UdpPort`), and the NAT test on 5082 (`NatTestPort`).
+Clients learn both ports from the server, so any firewall or port mapping must keep the same
+numbers.
 
 With `Relay:Enabled` (live, see Relay below), the server also forwards game traffic for joins that cannot connect
 directly. Each relayed join holds two UDP ports from `Relay:PortRangeStart`-`Relay:PortRangeEnd`
@@ -49,6 +50,8 @@ combinations will stop the server at startup with an error naming the setting.
 | `TrustedProxies` | empty | Reverse proxy addresses or CIDR ranges whose forwarding headers are trusted. Loopback is always trusted |
 | `UdpEnabled` | true | Run UDP endpoint discovery |
 | `UdpPort` | 5081 | UDP discovery port |
+| `NatTestEnabled` | true | Answer discovery on a second UDP port too, so clients can tell a symmetric NAT and quick match can avoid pairs that cannot connect |
+| `NatTestPort` | 5082 | UDP NAT test port; ephemeral when `UdpPort` is 0 |
 | `MaxPlayersCeiling` | 16 | Largest lobby size the server accepts (1-16) |
 
 ### Relay
@@ -109,7 +112,7 @@ These settings also apply live from `config/milan.json`, with no restart:
 ```
 
 An edit that does not parse is ignored with a warning, and the last good settings stay in
-effect. Any other setting in this file is read only at startup. Environment variables and
+effect. The [Galaxy at War stats](#galaxy-at-war-stats) settings are live too. Any other setting in this file is read only at startup. Environment variables and
 command-line arguments override the file.
 
 ### Timings
@@ -196,6 +199,24 @@ your server should cache the results of this periodically.
 | `Stats:PresenceSeconds` | 300 | How often those games report (30-3600) |
 | `Stats:MaxPresence` | 100000 | Presence reports kept in total |
 | `Stats:MaxPresencePerAddress` | 16 | Presence reports kept per address |
+
+### Galaxy at War stats
+
+`GET /v1/stats/galaxy/{gameVersion}` gives the lobby's Galaxy at War map its counts: players, and lobbies and
+players per map, for lobbies of that game version only. It is public (no access key) and cacheable, and
+`/v1/info` advertises it as `galaxyStatsUrl`; games append `/{gameVersion}` to that URL.
+
+These settings apply live from `config/milan.json`. A bad value is ignored with a warning and the last good one
+stays in effect. Games re-read `/v1/info` about every 10 minutes and after a failed fetch, so a new URL reaches
+running games within that time.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `Stats:Galaxy:Enabled` | true | `false` stops advertising the stats and turns the endpoint off (404) |
+| `Stats:Galaxy:CacheSeconds` | 120 | How often the counts are recomputed, and how often games refresh them (30-3600; games refresh at most once a minute) |
+| `Stats:Galaxy:Url` | empty | Advertised instead of this server's endpoint, e.g. a CDN in front of it: a path on this server or an absolute http(s) URL, without a query or fragment. An https matchmaker needs an https URL |
+| `Stats:Galaxy:FullPopulation` | 200 | Players at which the whole-map low-population tint fades out. 0 turns the tint off |
+| `Stats:Galaxy:MaxBaseTint` | 0.4 | Strongest whole-map tint, at no players (0-1) |
 
 ### Restarts
 

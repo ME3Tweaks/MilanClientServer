@@ -25,10 +25,11 @@ RUN dotnet test --solution MilanServer.slnx -c Release
 FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled AS runtime
 WORKDIR /app
 COPY --from=build /app ./
-# HTTP control API. UDP endpoint discovery uses Milan__UdpPort (default 5081); clients
-# read that number from /v1/info, so publish it unchanged.
+# HTTP control API. UDP endpoint discovery uses Milan__UdpPort (default 5081) and the NAT
+# test Milan__NatTestPort (default 5082); clients read both from /v1/info, so publish them unchanged.
 ENV ASPNETCORE_HTTP_PORTS=5080
 EXPOSE 5080/tcp
 EXPOSE 5081/udp
+EXPOSE 5082/udp
 USER $APP_UID
 ENTRYPOINT ["./MilanServer"]

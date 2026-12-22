@@ -1,0 +1,6 @@
+[*.cs]
+indent_size = 4
+
+# Every if/else/for/foreach/while/using/lock body goes in braces; the build fails otherwise.
+csharp_prefer_braces = true:warning
+dotnet_diagnostic.IDE0011.severity = warning

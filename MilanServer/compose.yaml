@@ -30,6 +30,7 @@ services:
       - "5080:5080/tcp"
       # Must stay the same number on both sides: clients use the port from /v1/info.
       - "5081:5081/udp"
+      - "5082:5082/udp"
       # The relay's ports, used once Relay:Enabled is true in config/milan.json.
       - "5100-5299:5100-5299/udp"
     # Alternative on Linux: share the host's network stack instead of publishing ports.
