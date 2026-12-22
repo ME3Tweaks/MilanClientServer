@@ -94,6 +94,8 @@ namespace
     // averaged once per StatPeriod (1 s) from packet acknowledgements, and 9999 until the first
     // measurement (Ghidra, LE3 11.3.2: UNetConnection::Tick at 0x7ff74ad21d80).
     constexpr std::ptrdiff_t k_netConnectionAvgLagOffset = 0x290;
+    // UNetConnection::LastReceiveTime offset - stores last time (double) driver saw traffic
+    constexpr std::ptrdiff_t k_netConnectionLastReceiveTimeOffset = 0x168;
     constexpr float k_unmeasuredLag = 9999.f;
     constexpr auto k_pingInterval = std::chrono::seconds(1);
     // PRI.Ping is in the engine's units, ms / 4 (1-250). 0 means not measured yet, and 255,
@@ -2159,13 +2161,23 @@ namespace
             }, Delay);
     }
 
+    bool IsMigrating(MatchmakingState const& S)
+    {
+        return S.MigrationPending || S.AwaitingHostCandidates;
+    }
+
+    // A lobby member with no migration running yet
+    bool CanMigrate(MatchmakingState const& S)
+    {
+        return S.Role == EMatchmakingRole::Joiner && S.JoinedReported && !S.ReservationId.empty() && !S.BaseUrl.empty() && !IsMigrating(S);
+    }
+
     // A lobby member that lost its host asks the matchmaker to check the host and, if it is
     // gone, to hand the lobby to one of the members. Returns false for a game that is not a
     // member, which just reports the lost connection.
     bool BeginMigration(MatchmakingState& S)
     {
-        if (S.Role != EMatchmakingRole::Joiner || !S.JoinedReported || S.ReservationId.empty() || S.BaseUrl.empty()
-            || S.MigrationPending || S.AwaitingHostCandidates)
+        if (!CanMigrate(S))
         {
             return false;
         }
@@ -2930,7 +2942,7 @@ namespace
 
     void TickJoiner(MatchmakingState& S, Clock::time_point const Now)
     {
-        bool const Migrating = S.MigrationPending || S.AwaitingHostCandidates;
+        bool const Migrating = IsMigrating(S);
         if (Migrating && Now >= S.MigrationDeadline)
         {
             FailMigration(S, S.MigrationPending ? L"the matchmaker did not choose a new host in time"
@@ -3875,6 +3887,22 @@ bool CMatchmaking::On_ConnectionError()
     if (Player == nullptr || Player->Actor == nullptr || !Player->Actor->IsA(ASFXPlayerController::StaticClass()))
         return false;
 
+    // Timeout raises this just before the connection closes, which is how we trigger a new host search
+    // If that fails, the session has ended and this runs again to show the prompt
+    if (mp_state != nullptr && (CanMigrate(*mp_state) || IsMigrating(*mp_state)))
+    {
+        MILAN_INFOW(ELOG_Matchmaking, L"connection error from the host's game");
+        if (IsMigrating(*mp_state))
+        {
+            MILAN_INFOW(ELOG_Matchmaking, L"Looking for a new host");
+        }
+        else
+        {
+            MILAN_INFOW(ELOG_Matchmaking, L"Looking for a new host once connection closes");
+        }
+        return true;
+    }
+
     MILAN_INFOW(ELOG_Matchmaking, L"lost the connection to the host");
     if (mp_state != nullptr && mp_state->Role == EMatchmakingRole::Joiner)
         Leave(*mp_state);
@@ -4421,6 +4449,9 @@ void CMatchmaking::TickLostHost()
         mp_lostHost = nullptr;
         return;
     }
+
+    // LE3 keeps timing out a closed connection, which would raise a connection error every frame while migrating.
+    *reinterpret_cast<double*>(reinterpret_cast<std::uint8_t*>(Server) + k_netConnectionLastReceiveTimeOffset) = World->NetDriver->Time;
 
     UGameEngine* const Engine = GameEngine();
     if (Server == mp_lostHost || Engine == nullptr || Engine->GPendingLevel != nullptr || Engine->TravelURL.Length() > 0
