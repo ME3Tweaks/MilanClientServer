@@ -271,7 +271,7 @@ using t_UWorld_FlushLevelStreaming = void(UWorld* Context, void* Unused, UBOOL b
 extern t_UWorld_FlushLevelStreaming* UWorld_FlushLevelStreaming;
 
 /** The texture streaming manager (an FStreamingManagerCollection). Its vtable slot 0x40 is LoadMap's texture block. */
-extern void** GStreamingManager;
+extern FStreamingManager** GStreamingManager;
 
 
 // ! UFunction methods.

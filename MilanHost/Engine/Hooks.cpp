@@ -135,50 +135,48 @@ int FDynamicBeamEmitterData_Build_hook(void* const EmitterData, void* const Para
     // .
     // A zero-length beam (Target == Source) leaves inf/negative segment data in that payload,
     // and particle loop then indexes a float array with it (crash at RVA 0x647179).
-    // Original function skips a particle whose payload DWORD at +0x6C is zero;
+    // Original function skips a particle whose payload has bHasData == 0;
     // the same path is used when an emitter has no beam data.
     // 
     // This hook marks such particles as "no data" before the builder runs.
 
     if (EmitterData != nullptr)
     {
-        auto const Emitter = static_cast<BYTE*>(EmitterData);
-        auto const ParticleCount = *reinterpret_cast<int const*>(Emitter + 0x54);
-        auto const ParticleStride = *reinterpret_cast<int const*>(Emitter + 0x58);
-        auto const ParticleData = *reinterpret_cast<BYTE* const*>(Emitter + 0x5C);
-        auto const TypeDataOffset = *reinterpret_cast<int const*>(Emitter + 0xF8);
+        auto const* const Emitter = static_cast<FDynamicBeamEmitterData const*>(EmitterData);
+        auto const ParticleCount = Emitter->ParticleCount;
+        auto const ParticleStride = Emitter->ParticleStride;
+        auto const ParticleData = Emitter->ParticleData;
+        auto const TypeDataOffset = Emitter->TypeDataOffset;
 
         if (ParticleData != nullptr
             && ParticleCount > 0 && ParticleCount <= 0x1000
             && ParticleStride >= 0x40 && ParticleStride <= 0x10000
-            && TypeDataOffset >= 0 && TypeDataOffset + 0x70 <= ParticleStride)
+            && TypeDataOffset >= 0 && TypeDataOffset + static_cast<int>(sizeof(FBeamParticlePayload)) <= ParticleStride)
         {
             for (int i = 0; i < ParticleCount; ++i)
             {
-                BYTE* const Beam = ParticleData + static_cast<size_t>(ParticleStride) * i + TypeDataOffset;
-                float const* const Source = reinterpret_cast<float const*>(Beam + 0x00);
-                float const* const Target = reinterpret_cast<float const*>(Beam + 0x20);
+                auto* const Beam = reinterpret_cast<FBeamParticlePayload*>(ParticleData + static_cast<size_t>(ParticleStride) * i + TypeDataOffset);
 
-                float const dx = Target[0] - Source[0];
-                float const dy = Target[1] - Source[1];
-                float const dz = Target[2] - Source[2];
+                float const dx = Beam->Target.X - Beam->Source.X;
+                float const dy = Beam->Target.Y - Beam->Source.Y;
+                float const dz = Beam->Target.Z - Beam->Source.Z;
 
-                // The renderer reads [Beam+0x64] as an integer count/index,
-                // but only when the emitter's flag at +0x174 is set.
+                // The renderer reads SegmentCount as an integer count/index,
+                // but only when the emitter's bUsesSegmentCount is set.
                 //
                 // On a zero-length beam the update path leaves an inf/negative value there,
                 // so reject both the zero-length case and any count that cannot be a segment index
                 // (when the count path is actually used).
 
-                auto const SegmentCount = *reinterpret_cast<int const*>(Beam + 0x64);
-                auto const bUsesCount = *reinterpret_cast<BYTE const*>(Emitter + 0x174) != 0;
+                auto const SegmentCount = Beam->SegmentCount;
+                auto const bUsesCount = Emitter->bUsesSegmentCount != 0;
                 auto const bDegenerate = ((dx * dx + dy * dy + dz * dz) < 1e-4f)
                     || (bUsesCount && (SegmentCount < 0 || SegmentCount > 0x1000));
 
                 if (bDegenerate)
                 {
                     MILAN_DEBUGW(L"FDynamicBeamEmitterData::Build - overriding degenerate particle");
-                    *reinterpret_cast<int*>(Beam + 0x6C) = 0;
+                    Beam->bHasData = 0;
                 }
             }
         }
@@ -194,7 +192,7 @@ int FDynamicBeamEmitterData_Build_hook(void* const EmitterData, void* const Para
 t_UUIString_StringSize* UUIString_StringSize = nullptr;
 t_UCanvas_WrappedPrint* UCanvas_WrappedPrint = nullptr;
 t_UWorld_FlushLevelStreaming* UWorld_FlushLevelStreaming = nullptr;
-void** GStreamingManager = nullptr;
+FStreamingManager** GStreamingManager = nullptr;
 
 
 // ! UFunction methods.
@@ -276,8 +274,7 @@ UBOOL UGameEngine_LoadMap_hook(UGameEngine* const Context, FURL* const Url, UPen
     return Result;
 }
 
-// 11/04/2026 - Move window setting code to standalone
-// and only update once viewport is visible
+// Sets the title of the game window, once its viewport exists
 static void UpdateWindowTitle()
 {
     static bool s_done = false;
@@ -289,16 +286,12 @@ static void UpdateWindowTitle()
 
     for (TypedObjectIterator<UGameViewportClient, true, false> Iter{}; Iter; ++Iter)
     {
-        auto const Viewport = (*Iter)->Viewport;
+        auto* const Viewport = static_cast<FWindowsViewport*>((*Iter)->Viewport);
         if (Viewport == nullptr)
         {
             // No viewport
             break;
         }
-
-        // Should move these to SDK in V3
-        auto const Window = reinterpret_cast<HWND*>(reinterpret_cast<unsigned char*>(Viewport) + 0xC4);
-        auto const Name = reinterpret_cast<FString*>(reinterpret_cast<unsigned char*>(Viewport) + 0xD4);
 
         MILAN_TRACEW(ELOG_Startup, L"Updating title for %s, viewport at %p", *(*Iter)->StaticName(), Viewport);
 
@@ -306,15 +299,15 @@ static void UpdateWindowTitle()
         // Additional information in the title bar for debugging.
         if (CmdArgs::Contain(L"-setfunnytitle"))
         {
-            *Name = FString::Printf(L"Project Milan (INST = %d, PID = %d)", GetGameInstanceOrdinal(), ::GetCurrentProcessId());
+            Viewport->Name = FString::Printf(L"Project Milan (INST = %d, PID = %d)", GetGameInstanceOrdinal(), ::GetCurrentProcessId());
         }
         else
 #endif
         {
             // Shipping title
-            *Name = FString::Printf(L"Legendary Edition Multiplayer");
+            Viewport->Name = FString::Printf(L"Legendary Edition Multiplayer");
         }
-        DefWindowProcW(*Window, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(Name->Chars()));
+        DefWindowProcW(Viewport->Window, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(Viewport->Name.Chars()));
 
         s_done = true;
     }
@@ -865,8 +858,8 @@ void* Net_VerifyPackageInfo_hook(void* const Context, FPackageInfo* const Info)
         }
 
         FString const Name = Info->PackageName.ToString();
-        // A package with a zero GUID (UPackage +0x6C) hasn't been read from its file yet.
-        FGuid const* const Guid = Existing != nullptr ? reinterpret_cast<FGuid const*>(reinterpret_cast<std::uint8_t const*>(Existing) + 0x6C) : nullptr;
+        // A package with a zero GUID hasn't been read from its file yet.
+        FGuid const* const Guid = Existing != nullptr ? &Existing->PackageGuid : nullptr;
         if (Guid != nullptr && Guid->A == 0 && Guid->B == 0 && Guid->C == 0 && Guid->D == 0)
         {
             if ((Existing->ObjectFlags & k_rfAsyncLoading) != 0 || IsAsyncLoading())
@@ -890,7 +883,7 @@ void* Net_VerifyPackageInfo_hook(void* const Context, FPackageInfo* const Info)
 
     // The engine disconnects on a mismatch; say which GUIDs differed.
     UPackage* const Local = Info != nullptr ? Info->Parent : nullptr;
-    FGuid const* const LocalGuid = Local != nullptr ? reinterpret_cast<FGuid const*>(reinterpret_cast<std::uint8_t const*>(Local) + 0x6C) : nullptr;
+    FGuid const* const LocalGuid = Local != nullptr ? &Local->PackageGuid : nullptr;
     if (LocalGuid != nullptr && !(*LocalGuid == Info->Guid))
     {
         MILAN_WARNW(ELOG_NetHooks, L"package %s: host guid %s, local guid %s, local flags 0x%llX", *Info->PackageName.ToString(),

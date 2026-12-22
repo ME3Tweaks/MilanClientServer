@@ -143,13 +143,10 @@ namespace MenuScenes
         }
 
         // Stream in textures
-        void* const Manager = (GStreamingManager != nullptr) ? *GStreamingManager : nullptr;
+        FStreamingManager* const Manager = (GStreamingManager != nullptr) ? *GStreamingManager : nullptr;
         if (Manager != nullptr)
         {
-            constexpr std::size_t k_blockOnTexturesSlot = 0x40 / sizeof(void*);
-            using t_BlockOnTextures = void(void* Manager, int, int, int);
-            auto* const BlockOnTextures = reinterpret_cast<t_BlockOnTextures*>((*reinterpret_cast<void***>(Manager))[k_blockOnTexturesSlot]);
-            BlockOnTextures(Manager, 1, 1, 1);
+            Manager->Vtable->BlockOnTextures(Manager, 1, 1, 1);
             MILAN_INFOW(ELOG_EngineHooks, L"menu scene: textures streamed, %.0f ms in total", Elapsed());
         }
     }

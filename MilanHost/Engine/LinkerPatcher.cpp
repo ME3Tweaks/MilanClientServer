@@ -17,7 +17,7 @@ namespace LinkerPatcher
 {
     // FConfigCacheIni::CreateConfigFile(GConfig, RawFileBytes, DisplayName, Flags, RegisterFastLookup).
     // RawFileBytes is the whole compiled coalesced file exactly as read from disk; the engine decodes it.
-    using t_CreateConfigFile = void* (void* Config, void* RawFileBytes, wchar_t const* DisplayName, unsigned long long Flags, int bRegister);
+    using t_CreateConfigFile = FConfigFile* (void* Config, void* RawFileBytes, wchar_t const* DisplayName, unsigned long long Flags, int bRegister);
 
     // FConfigCacheIni::GetArray(GConfig, Section, Key, OutArray, Filename). Each layer looks the three
     // names up by case-insensitive *hash* (Filename -> Section -> Key); any miss silently yields nothing.
@@ -56,10 +56,6 @@ namespace LinkerPatcher
     // FinalizeCreation itself (net object counts, RVA 0xFF520), DissociateImportsAndForcedExports
     // (RVA 0x123A50, plus its copy inlined into EndLoad) and GetExportPathName (RVA 0x100620, naming only).
     static constexpr int k_exportFlagForcedExport = 0x1;            // EF_ForcedExport
-
-    // ULinkerLoad::bHasFinishedInitialization. FinalizeCreation (RVA 0xFF520) opens with
-    // `cmp dword [rcx+0x680], 0` and skips its body once it's set; the body sets it last.
-    static constexpr size_t k_linkerFinishedInitializationOffset = 0x680;
 
     // The path segment every level object sits under. Patching level objects is unsupported.
     static constexpr wchar_t const* k_worldSegmentLower = L"theworld";
@@ -334,16 +330,15 @@ namespace LinkerPatcher
         }
 
         // Real DLC config layers use flags 2 (LiveINI uses 3, a different layer type).
-        void* const ConfigFile = (*CreateConfigFile)(Config, g_configBuffer.data(), k_configDisplayName, 2ull, 1);
+        FConfigFile* const ConfigFile = (*CreateConfigFile)(Config, g_configBuffer.data(), k_configDisplayName, 2ull, 1);
         if (ConfigFile == nullptr)
         {
             MILAN_ERRORW(ELOG_LinkerPatcher, L"CreateConfigFile returned null for %s", k_configPath);
             return false;
         }
 
-        // FConfigFile keeps its parsed representation at +0x28, which the merge code dereferences.
-        void* const ParsedData = *reinterpret_cast<void**>(reinterpret_cast<BYTE*>(ConfigFile) + 0x28);
-        if (ParsedData == nullptr)
+        // The merge code dereferences the parsed representation.
+        if (ConfigFile->ParsedData == nullptr)
         {
             MILAN_ERRORW(ELOG_LinkerPatcher, L"CreateConfigFile produced an unusable FConfigFile for %s", k_configPath);
             return false;
@@ -428,27 +423,15 @@ namespace LinkerPatcher
         MILAN_INFOW(ELOG_LinkerPatcher, L"%llu redirect(s) active", (unsigned long long)g_redirects.size());
     }
 
-    /**
-     * Clears EF_ForcedExport on the targeted trees of a patch package's linker: every export whose
-     * top-level ancestor (OuterIndex 0) is named after the first segment of a redirect into this
-     * package, that ancestor included. CreateExport then builds the top-level export as a group under
-     * LinkerRoot instead of a root package, so the tree loads at <PatchPkg>.<OriginalObject> - unique,
-     * since every patch package name is - instead of deduplicating against the real objects.
-     *
-     * Every other forced export is left alone: those are shared dependencies, meant to resolve to the
-     * real game objects as usual.
-     *
-     * Runs from FinalizeCreation, which is the first point both conditions hold: the export map is
-     * fully serialized, and nothing has acted on EF_ForcedExport yet (FinalizeCreation's own net
-     * object count reads it, so clearing it at CreateExport time would already be too late for that).
-     */
+    /** Clears EF_ForcedExport on a patch package's redirected exports, so they load inside that package instead of resolving to the real game objects. */
     static void UnforceTargetedTrees(ULinkerLoad* const Context)
     {
         if (!gb_redirectsReady.load(std::memory_order_acquire) || g_patchTreeRoots.empty())
             return;
 
+        // This must run before FinalizeCreation's body, which reads EF_ForcedExport.
         // FinalizeCreation is re-entered on every later Tick of the linker; its body (and this) runs once.
-        if (*reinterpret_cast<int const*>(reinterpret_cast<BYTE const*>(Context) + k_linkerFinishedInitializationOffset) != 0)
+        if (Context->bHasFinishedInitialization != 0)
             return;
 
         // Once per linker, never per export: the CreateExport hot path doesn't pay for this.

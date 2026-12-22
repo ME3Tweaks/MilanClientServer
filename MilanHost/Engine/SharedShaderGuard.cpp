@@ -27,9 +27,6 @@ namespace SharedShaderGuard
         using t_FShader_Release = void(void* Shader);
         t_FShader_Release* FShader_Release_orig = nullptr;
 
-        // FShader ref count (AddRef/Release use +0x74)
-        constexpr size_t k_shaderRefCountOffset = 0x74;
-
         int g_loadDepth = 0;
         DWORD g_loadThread = 0;
         std::vector<void*> g_heldShaders{};
@@ -62,7 +59,7 @@ namespace SharedShaderGuard
 
         void FShader_Release_hook(void* Shader)
         {
-            INT const RefCount = *reinterpret_cast<INT const*>(static_cast<BYTE const*>(Shader) + k_shaderRefCountOffset);
+            INT const RefCount = static_cast<FShader const*>(Shader)->NumRefs;
             if (g_loadDepth > 0 && RefCount == 1 && GetCurrentThreadId() == g_loadThread)
             {
                 // This is the only copy of the shader, and we're in the middle of a shader cache load

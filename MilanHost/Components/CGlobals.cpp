@@ -122,7 +122,7 @@ void CGlobals::InitGlobals(::LESDK::Initializer& Context)
     FIND_VAR_TWO(UCanvas, WrappedPrint, GLOBAL_UCANVAS_WRAPPEDPRINT_PHOOK);
     FIND_VAR_TWO(UWorld, FlushLevelStreaming, GLOBAL_UWORLD_FLUSHLEVELSTREAMING);
 
-    GStreamingManager = Context.ResolveTyped<void*>(GLOBAL_GSTREAMINGMANAGER_RIP);
+    GStreamingManager = Context.ResolveTyped<FStreamingManager*>(GLOBAL_GSTREAMINGMANAGER_RIP);
     LOG_SDK_GLOBAL(GStreamingManager, GStreamingManager != nullptr ? *GStreamingManager : nullptr);
 
 #ifndef _FINAL_RELEASE

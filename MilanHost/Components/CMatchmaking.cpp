@@ -48,12 +48,6 @@ using Clock = std::chrono::steady_clock;
 
 namespace
 {
-    // Static evidence only (Ghidra, LE3 11.3.2): UTcpNetDriver releases its FSocketWin at
-    // +0x1F8 on cleanup, and FSocketWin keeps its SOCKET after FSocket's fields at +0x1C.
-    // LocalPort() validates the handle with getsockname before anything is sent.
-    constexpr std::ptrdiff_t k_tcpNetDriverSocketOffset = 0x1F8;
-    constexpr std::ptrdiff_t k_socketWinHandleOffset = 0x1C;
-
     constexpr int k_protocolVersion = 2;
     // Backcompat - don't send expanded lobby flag on 1.0.36
     constexpr std::string_view k_versionWithoutExpandedLobbyFlag = "1.0.36";
@@ -94,9 +88,6 @@ namespace
     // Player latency (see TickPlayerPing). UNetConnection::AvgLag is the round trip in seconds,
     // averaged once per StatPeriod (1 s) from packet acknowledgements, and 9999 until the first
     // measurement (Ghidra, LE3 11.3.2: UNetConnection::Tick at 0x7ff74ad21d80).
-    constexpr std::ptrdiff_t k_netConnectionAvgLagOffset = 0x290;
-    // UNetConnection::LastReceiveTime offset - stores last time (double) driver saw traffic
-    constexpr std::ptrdiff_t k_netConnectionLastReceiveTimeOffset = 0x168;
     constexpr float k_unmeasuredLag = 9999.f;
     constexpr auto k_pingInterval = std::chrono::seconds(1);
     // PRI.Ping is in the engine's units, ms / 4 (1-250). 0 means not measured yet, and 255,
@@ -687,12 +678,13 @@ namespace
     {
         if (Driver == nullptr || !Driver->IsA(UTcpNetDriver::StaticClass()))
             return nullptr;
-        return *reinterpret_cast<FSocket**>(reinterpret_cast<std::uint8_t*>(Driver) + k_tcpNetDriverSocketOffset);
+        return static_cast<UTcpNetDriver*>(Driver)->Socket;
     }
 
+    // Returns the handle of the socket connection
     std::uintptr_t HandleOf(FSocket* const Socket)
     {
-        return *reinterpret_cast<std::uintptr_t const*>(reinterpret_cast<std::uint8_t const*>(Socket) + k_socketWinHandleOffset);
+        return static_cast<FSocketWin*>(Socket)->Socket;
     }
 
     bool IsListenServer()
@@ -1039,7 +1031,7 @@ namespace
 
     float AverageLag(UNetConnection const* const Connection)
     {
-        return *reinterpret_cast<float const*>(reinterpret_cast<std::uint8_t const*>(Connection) + k_netConnectionAvgLagOffset);
+        return Connection->AvgLag;
     }
 
     // A round trip in PRI.Ping units, or 0 while it is not measured yet.
@@ -2838,7 +2830,7 @@ namespace
         S.LocalPort = Socket != nullptr ? MatchmakingNet::LocalPort(HandleOf(Socket)) : -1;
         if (Socket != nullptr && S.LocalPort < 0)
         {
-            MILAN_ERRORW(ELOG_Matchmaking, L"game socket handle at +0x%X failed getsockname; not using it", (unsigned)k_socketWinHandleOffset);
+            MILAN_ERRORW(ELOG_Matchmaking, L"game socket handle failed getsockname; not using it");
             S.Socket = nullptr;
             return;
         }
@@ -4668,7 +4660,7 @@ void CMatchmaking::TickLostHost()
     }
 
     // LE3 keeps timing out a closed connection, which would raise a connection error every frame while migrating.
-    *reinterpret_cast<double*>(reinterpret_cast<std::uint8_t*>(Server) + k_netConnectionLastReceiveTimeOffset) = World->NetDriver->Time;
+    Server->LastReceiveTime = World->NetDriver->Time;
 
     UGameEngine* const Engine = GameEngine();
     if (Server == mp_lostHost || Engine == nullptr || Engine->GPendingLevel != nullptr || Engine->TravelURL.Length() > 0
