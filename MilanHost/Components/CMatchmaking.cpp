@@ -557,6 +557,7 @@ struct MatchmakingState
     bool                            AwaitingHostCandidates{ false };
     long long                       MigrationVersion{ -1 };
     Clock::time_point               MigrationDeadline{};
+    bool                            RestoreLocalPlayer{ false };    // Rejoining a migrated match, so keep what this player had
 
     // Kept by ResetSession: these belong to the game, not to one lobby or reservation.
     HostedSettings                  Hosted{};
@@ -1863,7 +1864,12 @@ namespace
         S.TravelIssuedAt = Clock::now();
         S.HostAnswered = false;
         S.Redirect.reset();
-        std::string const TravelUrl = Target->ToString() + "?MilanMember=" + S.ReservationId + "?MilanProof=" + Proof;
+        std::string TravelUrl = Target->ToString() + "?MilanMember=" + S.ReservationId + "?MilanProof=" + Proof;
+        if (S.RestoreLocalPlayer)
+        {
+            // Without this option LoadMap clears what SFXHostMigrationMP saved
+            TravelUrl += "?HostMigration";
+        }
         if (QuickMatch)
         {
             S.QuickMatchTarget = Widen(TravelUrl);
@@ -2155,6 +2161,14 @@ namespace
         return Engine != nullptr && Engine->eventIsReadyToBeHost();
     }
 
+    // If this game is in a match and the mod can give the local player their consumables and credits back after rejoining it
+    bool CanRestoreLocalPlayer()
+    {
+        auto* const Engine = static_cast<USFXEngine*>(GameEngine());
+        return Engine != nullptr && Engine->HostMigration != nullptr && InMatch()
+            && HijackUtils::FindClassMethod(Engine->HostMigration->Class, SFXName(L"RestoreLocalPlayer", 0)) != nullptr;
+    }
+
     // Builds the URL to perform the host migration mid-match
     std::wstring MatchRestoreUrl()
     {
@@ -2254,8 +2268,10 @@ namespace
             FailMigration(S, L"the matchmaker sent an invalid reservation");
             return;
         }
+        S.RestoreLocalPlayer = CanRestoreLocalPlayer();
 
-        MILAN_INFOW(ELOG_Matchmaking, L"another player is the new host; rejoining with reservation %S", S.ReservationId.c_str());
+        MILAN_INFOW(ELOG_Matchmaking, L"another player is the new host; rejoining with reservation %S%s", S.ReservationId.c_str(),
+            S.RestoreLocalPlayer ? L", keeping this player's consumables and credits" : L"");
         ShowHint(Localize(Text::NewHostRejoining), 10.f);
         if (!S.HostPath.Candidates.empty())
         {
