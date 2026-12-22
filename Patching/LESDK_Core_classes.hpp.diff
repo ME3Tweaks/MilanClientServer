@@ -1,8 +1,8 @@
 diff --git a/Src/LESDK/LE3/Core_classes.hpp b/Src/LESDK/LE3/Core_classes.hpp
-index d2edb76..d53e2a5 100644
+index d2edb76..e22a10f 100644
 --- a/Src/LESDK/LE3/Core_classes.hpp
 +++ b/Src/LESDK/LE3/Core_classes.hpp
-@@ -15,16 +15,261 @@
+@@ -15,16 +15,271 @@
  
  
  #ifdef _MSC_VER
@@ -237,6 +237,16 @@ index d2edb76..d53e2a5 100644
 +static_assert(offsetof(FObjectExport, ExportFlags) == 0x3C);
 +static_assert(sizeof(FObjectExport) == 0x64);
 +
++
++// One layer of GConfig, from FConfigCacheIni::CreateConfigFile. Partial, its full size is unknown.
++struct FConfigFile
++{
++    unsigned char                   Unknown_00[0x28];   // 0x00
++    void*                           ParsedData;         // 0x28 - Null when the file failed to parse
++};
++
++static_assert(offsetof(FConfigFile, ParsedData) == 0x28);
++
 +enum ELoadFlags
 +{
 +    LOAD_None                       = 0x00000000,
@@ -264,7 +274,7 @@ index d2edb76..d53e2a5 100644
  
  #define CONST_InvAspectRatio16x9                                 0.56249
  #define CONST_InvAspectRatio5x4                                  0.8
-@@ -262,16 +507,21 @@ public:
+@@ -262,16 +517,21 @@ public:
  	}
  
  	template<std::derived_from<UObject> T> T const* CastDirect() const requires requires { T::StaticClass(); } {
@@ -286,7 +296,7 @@ index d2edb76..d53e2a5 100644
  	struct FVector TransformVectorByRotation ( struct FRotator const& SourceRotation, struct FVector const& SourceVector, unsigned long bInverse );
  	struct SFXName GetPackageName ( );
  	bool IsPendingKill ( );
-@@ -614,33 +864,35 @@ public:
+@@ -614,33 +874,35 @@ public:
  	virtual void VirtualFunction46 ( );																			// 0x7FF669E03820 (0x170)
  	virtual void VirtualFunction47 ( );																			// 0x7FF669E03820 (0x178)
  	virtual void VirtualFunction48 ( );																			// 0x7FF669E03820 (0x180)
@@ -326,7 +336,7 @@ index d2edb76..d53e2a5 100644
  {
  public:
  	unsigned char                                      UnknownData00[ 0x30 ];                            		// 0x0060 (0x0030) MISSED OFFSET
-@@ -702,25 +954,32 @@ public:
+@@ -702,25 +964,32 @@ public:
  
  };
  
@@ -360,7 +370,7 @@ index d2edb76..d53e2a5 100644
  public:
  	unsigned char                                      UnknownData00[ 0x10 ];                            		// 0x0060 (0x0010) MISSED OFFSET
  
-@@ -762,26 +1021,39 @@ public:
+@@ -762,26 +1031,39 @@ public:
  
  };
  
@@ -401,7 +411,40 @@ index d2edb76..d53e2a5 100644
  	unsigned char                                      UnknownData00[ 0xF0 ];                            		// 0x01B0 (0x00F0) MISSED OFFSET
  
  private:
-@@ -1341,25 +1613,31 @@ public:
+@@ -792,25 +1074,31 @@ public:
+ 
+ };
+ 
+ // Class Core.LinkerLoad
+ // 0x05FC (0x07AC - 0x01B0)
+ class ULinkerLoad : public ULinker
+ {
+ public:
+-	unsigned char                                      UnknownData00[ 0x5FC ];                           		// 0x01B0 (0x05FC) MISSED OFFSET
++    // unsigned char                UnknownData00[ 0x5FC ];             // 0x01B0 (0x05FC) MISSED OFFSET
++
++    unsigned char                   Unknown_1B0[0x4D0];                 // 0x1B0
++    int                             bHasFinishedInitialization;         // 0x680 - Set last by FinalizeCreation (RVA 0xFF520)
++    unsigned char                   Unknown_684[0x128];                 // 0x684
+ 
+ private:
+ 	static UClass* pClassPointer;
+ 
+ public:
+ 	static UClass* StaticClass();
+ 
+ };
++static_assert(offsetof(ULinkerLoad, bHasFinishedInitialization) == 0x680);
++static_assert(sizeof(ULinkerLoad) == 0x7AC);
+ 
+ // Class Core.Interface
+ // 0x0000 (0x0060 - 0x0060)
+ class UInterface : public UObject
+ {
+ public:
+ 
+ private:
+@@ -1341,25 +1629,31 @@ public:
  	int eventMain ( FString const& Params );
  };
  
@@ -434,7 +477,7 @@ index d2edb76..d53e2a5 100644
  public:
  
      struct FFuncMapPair final {
-@@ -1391,25 +1669,71 @@ public:
+@@ -1391,25 +1685,71 @@ public:
      DWORD                           ClassCastFlags;                     // 0x0104 (0x04) - NOT AUTO-GENERATED PROPERTY 
      DWORD                           ClassUnique;                        // 0x0108 (0x04) - NOT AUTO-GENERATED PROPERTY 
      UClass*                         ClassWithin;                        // 0x010C (0x08) - NOT AUTO-GENERATED PROPERTY 

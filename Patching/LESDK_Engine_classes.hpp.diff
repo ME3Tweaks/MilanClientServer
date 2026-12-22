@@ -1,8 +1,8 @@
 diff --git a/Src/LESDK/LE3/Engine_classes.hpp b/Src/LESDK/LE3/Engine_classes.hpp
-index 1027afc..19c13e6 100644
+index 1027afc..e7d64cb 100644
 --- a/Src/LESDK/LE3/Engine_classes.hpp
 +++ b/Src/LESDK/LE3/Engine_classes.hpp
-@@ -15,16 +15,105 @@
+@@ -15,16 +15,217 @@
  
  
  #ifdef _MSC_VER
@@ -95,6 +95,118 @@ index 1027afc..19c13e6 100644
 +
 +    // ...                          ...                         // ...
 +};
++static_assert(sizeof(FSocket) == 0x1C);
++
++class FSocketWin : public FSocket
++{
++public:
++
++    SOCKET                          Socket;                     // 0x1C
++};
++static_assert(offsetof(FSocketWin, Socket) == 0x1C);
++
++// The native classes below are partial: only the members Milan uses are known, not their full sizes.
++
++// What UGameViewportClient::Viewport points to
++struct FWindowsViewport
++{
++    unsigned char                   Unknown_00[0xC4];           // 0x00
++    HWND                            Window;                     // 0xC4
++    unsigned char                   Unknown_CC[0x08];           // 0xCC
++    FString                         Name;                       // 0xD4 - Window title
++};
++static_assert(offsetof(FWindowsViewport, Window) == 0xC4);
++static_assert(offsetof(FWindowsViewport, Name) == 0xD4);
++
++struct FShader
++{
++    unsigned char                   Unknown_00[0x74];           // 0x00
++    int                             NumRefs;                    // 0x74
++};
++static_assert(offsetof(FShader, NumRefs) == 0x74);
++
++struct FDynamicBeamEmitterData
++{
++    unsigned char                   Unknown_00[0x54];           // 0x00
++    int                             ParticleCount;              // 0x54
++    int                             ParticleStride;             // 0x58
++    unsigned char*                  ParticleData;               // 0x5C
++    unsigned char                   Unknown_64[0x94];           // 0x64
++    int                             TypeDataOffset;             // 0xF8 - Of FBeamParticlePayload within a particle
++    unsigned char                   Unknown_FC[0x78];           // 0xFC
++    unsigned char                   bUsesSegmentCount;          // 0x174 - The renderer reads the payload's SegmentCount
++};
++static_assert(offsetof(FDynamicBeamEmitterData, ParticleCount) == 0x54);
++static_assert(offsetof(FDynamicBeamEmitterData, ParticleStride) == 0x58);
++static_assert(offsetof(FDynamicBeamEmitterData, ParticleData) == 0x5C);
++static_assert(offsetof(FDynamicBeamEmitterData, TypeDataOffset) == 0xF8);
++static_assert(offsetof(FDynamicBeamEmitterData, bUsesSegmentCount) == 0x174);
++
++struct FBeamParticlePayload
++{
++    FVector                         Source;                     // 0x00
++    unsigned char                   Unknown_0C[0x14];           // 0x0C
++    FVector                         Target;                     // 0x20
++    unsigned char                   Unknown_2C[0x38];           // 0x2C
++    int                             SegmentCount;               // 0x64
++    unsigned char                   Unknown_68[0x04];           // 0x68
++    int                             bHasData;                   // 0x6C - The vertex builder skips the particle when zero
++};
++static_assert(offsetof(FBeamParticlePayload, Target) == 0x20);
++static_assert(offsetof(FBeamParticlePayload, SegmentCount) == 0x64);
++static_assert(offsetof(FBeamParticlePayload, bHasData) == 0x6C);
++static_assert(sizeof(FBeamParticlePayload) == 0x70);
++
++// A DLC folder the game discovered
++struct SFXAdditionalContent
++{
++    unsigned char                   Unknown_00[0x08];           // 0x00
++    int                             MountPriority;              // 0x08
++    unsigned char                   Unknown_0C[0x58];           // 0x0C
++    FString                         FolderName;                 // 0x64 - Relative path, e.g. "..\..\BIOGame\DLC\DLC_MOD_Foo\"
++    unsigned char                   Unknown_74[0x10];           // 0x74
++    TArray<BYTE>                    ConfigBytes;                // 0x84 - The whole config .bin
++    unsigned char                   Unknown_94[0x34];           // 0x94
++    unsigned int                    Flags;                      // 0xC8
++    unsigned char                   Unknown_CC[0x08];           // 0xCC
++    FConfigFile*                    ConfigLayer;                // 0xD4 - Null when unmounted
++};
++static_assert(offsetof(SFXAdditionalContent, MountPriority) == 0x08);
++static_assert(offsetof(SFXAdditionalContent, FolderName) == 0x64);
++static_assert(offsetof(SFXAdditionalContent, ConfigBytes) == 0x84);
++static_assert(offsetof(SFXAdditionalContent, Flags) == 0xC8);
++static_assert(offsetof(SFXAdditionalContent, ConfigLayer) == 0xD4);
++
++struct SFXAdditionalContentManager
++{
++    unsigned char                   Unknown_00[0x18];           // 0x00
++    TArray<SFXAdditionalContent*>   Contents;                   // 0x18
++};
++static_assert(offsetof(SFXAdditionalContentManager, Contents) == 0x18);
++
++struct FFileManager
++{
++    struct FVtable
++    {
++        void*                       Unknown_00[29];             // 0x00
++        int                         (*GetFilePath)(FFileManager* This, wchar_t const* FileName, FString* OutPath);  // 0xE8 - TOC lookup
++    };
++
++    FVtable const*                  Vtable;                     // 0x00
++};
++static_assert(offsetof(FFileManager::FVtable, GetFilePath) == 0xE8);
++
++struct FStreamingManager
++{
++    struct FVtable
++    {
++        void*                       Unknown_00[8];              // 0x00
++        void                        (*BlockOnTextures)(FStreamingManager* This, int, int, int);     // 0x40
++    };
++
++    FVtable const*                  Vtable;                     // 0x00
++};
++static_assert(offsetof(FStreamingManager::FVtable, BlockOnTextures) == 0x40);
 +
 +
 +// ========================================
@@ -108,7 +220,7 @@ index 1027afc..19c13e6 100644
  
  #define CONST_TRACEFLAG_Bullet                                   1
  #define CONST_TRACEFLAG_PhysicsVolumes                           2
-@@ -7927,55 +8016,116 @@ public:
+@@ -7927,55 +8128,116 @@ public:
  	void DrawTile ( class UTexture* Tex, float XL, float YL, float U, float V, float UL, float VL );
  };
  
@@ -228,7 +340,7 @@ index 1027afc..19c13e6 100644
  public:
  	unsigned char                                      UnknownData00[ 0x218 ];                           		// 0x0098 (0x0218) MISSED OFFSET
  
-@@ -9536,25 +9686,30 @@ public:
+@@ -9536,25 +9798,30 @@ public:
  	bool HandleInputKey ( int ControllerId, struct SFXName Key, unsigned char EventType, float AmountDepressed, unsigned long bGamepad );
  };
  
@@ -260,7 +372,7 @@ index 1027afc..19c13e6 100644
  public:
  
  private:
-@@ -9624,58 +9779,87 @@ public:
+@@ -9624,58 +9891,87 @@ public:
  
  };
  
@@ -354,7 +466,7 @@ index 1027afc..19c13e6 100644
  public:
  
  private:
-@@ -10071,42 +10255,73 @@ public:
+@@ -10071,42 +10367,73 @@ public:
  
  };
  
@@ -446,7 +558,7 @@ index 1027afc..19c13e6 100644
  public:
  	unsigned char                                      UnknownData00[ 0x2C ];                            		// 0x01DC (0x002C) MISSED OFFSET
  	FString                                            DemoSpectatorClass;                               		// 0x0208 (0x0010) [0x0000000000404000]              ( CPF_Config | CPF_NeedCtorLink )
-@@ -10410,25 +10625,28 @@ public:
+@@ -10410,25 +10737,28 @@ public:
  	bool eventInit ( );
  };
  
@@ -476,7 +588,7 @@ index 1027afc..19c13e6 100644
  public:
  
  private:
-@@ -10528,43 +10746,102 @@ public:
+@@ -10528,43 +10858,108 @@ public:
  	void BioAddPostProcessEffect ( class UPostProcessEffect* pEffect, class UObject* pOwner, unsigned char nCombineType );
  };
  
@@ -513,7 +625,11 @@ index 1027afc..19c13e6 100644
 +    int                             ResponseId;                 // 0x130
 +    int                             NegotiatedVer;              // 0x134
 +    FString                         RequestURL;                 // 0x138
-+    unsigned char                   Unknown_148[0x2c4 - 0x148]; // 0x148
++    unsigned char                   Unknown_148[0x20];          // 0x148
++    double                          LastReceiveTime;            // 0x168 - Driver time of the last traffic
++    unsigned char                   Unknown_170[0x120];         // 0x170
++    float                           AvgLag;                     // 0x290 - Round trip in seconds, 9999 until measured
++    unsigned char                   Unknown_294[0x30];          // 0x294
 +    int                             InBytes;                    // 0x2C4
 +    int                             OutBytes;                   // 0x2C8
 +    int                             InPacketsLost;              // 0x2CC
@@ -554,6 +670,8 @@ index 1027afc..19c13e6 100644
 +static_assert(offsetof(UNetConnection, MaxPacket) == 0x104);
 +static_assert(offsetof(UNetConnection, PacketOverhead) == 0x108);
 +static_assert(offsetof(UNetConnection, NegotiatedVer) == 0x134);
++static_assert(offsetof(UNetConnection, LastReceiveTime) == 0x168);
++static_assert(offsetof(UNetConnection, AvgLag) == 0x290);
 +static_assert(offsetof(UNetConnection, InBytes) == 0x2C4);
 +static_assert(offsetof(UNetConnection, InPacketsLost) == 0x2CC);
 +static_assert(offsetof(UNetConnection, Out) == 0x2D4);
@@ -590,7 +708,7 @@ index 1027afc..19c13e6 100644
  
  private:
  	static UClass* pClassPointer;
-@@ -11879,25 +12156,70 @@ public:
+@@ -11879,25 +12274,70 @@ public:
  
  };
  

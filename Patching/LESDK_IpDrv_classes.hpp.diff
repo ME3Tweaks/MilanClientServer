@@ -1,8 +1,8 @@
 diff --git a/Src/LESDK/LE3/IpDrv_classes.hpp b/Src/LESDK/LE3/IpDrv_classes.hpp
-index 3001e64..fca2acb 100644
+index 3001e64..9616de6 100644
 --- a/Src/LESDK/LE3/IpDrv_classes.hpp
 +++ b/Src/LESDK/LE3/IpDrv_classes.hpp
-@@ -768,25 +768,35 @@ public:
+@@ -768,42 +768,60 @@ public:
  	bool InitHostBeacon ( int InNumTeams, int InNumPlayersPerTeam, int InNumReservations, struct SFXName InSessionName );
  };
  
@@ -37,5 +37,33 @@ index 3001e64..fca2acb 100644
  class UTcpNetDriver : public UNetDriver
  {
  public:
- 	unsigned long                                      AllowPlayerPortUnreach : 1;                       		// 0x01DC (0x0004) [0x0000000000004000] [0x00000001] ( CPF_Config )
- 	unsigned long                                      LogPortUnreach : 1;                               		// 0x01E0 (0x0004) [0x0000000000004000] [0x00000001] ( CPF_Config )
+-	unsigned long                                      AllowPlayerPortUnreach : 1;                       		// 0x01DC (0x0004) [0x0000000000004000] [0x00000001] ( CPF_Config )
+-	unsigned long                                      LogPortUnreach : 1;                               		// 0x01E0 (0x0004) [0x0000000000004000] [0x00000001] ( CPF_Config )
+-	unsigned char                                      UnknownData00[ 0x1C ];                            		// 0x01E4 (0x001C) MISSED OFFSET
++	//unsigned long                                      AllowPlayerPortUnreach : 1;                       		// 0x01DC (0x0004) [0x0000000000004000] [0x00000001] ( CPF_Config )
++	//unsigned long                                      LogPortUnreach : 1;                               		// 0x01E0 (0x0004) [0x0000000000004000] [0x00000001] ( CPF_Config )
++	//unsigned char                                      UnknownData00[ 0x1C ];                            		// 0x01E4 (0x001C) MISSED OFFSET
++
++    unsigned long                   AllowPlayerPortUnreach;     // 0x1DC
++    unsigned long                   LogPortUnreach;             // 0x1E0
++    unsigned char                   Unknown_1E4[0x14];          // 0x1E4
++    FSocketWin*                     Socket;                     // 0x1F8
+ 
+ private:
+ 	static UClass* pClassPointer;
+ 
+ public:
+ 	static UClass* StaticClass();
+ 
+ };
++static_assert(offsetof(UTcpNetDriver, LogPortUnreach) == 0x1E0);
++static_assert(offsetof(UTcpNetDriver, Socket) == 0x1F8);
++static_assert(sizeof(UTcpNetDriver) == 0x200);
+ 
+ // Class IpDrv.WebRequest
+ // 0x00E5 (0x0145 - 0x0060)
+ class UWebRequest : public UObject
+ {
+ public:
+ 	struct FMap_Mirror                                 HeaderMap;                                        		// 0x0060 (0x0048) [0x0000000000001002]              ( CPF_Const | CPF_Native )
+ 	struct FMap_Mirror                                 VariableMap;                                      		// 0x00A8 (0x0048) [0x0000000000001002]              ( CPF_Const | CPF_Native )
