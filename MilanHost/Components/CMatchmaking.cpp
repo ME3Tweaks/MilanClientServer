@@ -2165,8 +2165,7 @@ namespace
     bool CanRestoreLocalPlayer()
     {
         auto* const Engine = static_cast<USFXEngine*>(GameEngine());
-        return Engine != nullptr && Engine->HostMigration != nullptr && InMatch()
-            && HijackUtils::FindClassMethod(Engine->HostMigration->Class, SFXName(L"RestoreLocalPlayer", 0)) != nullptr;
+        return Engine != nullptr && Engine->HostMigration != nullptr && InMatch() && HijackUtils::FindClassMethod(Engine->HostMigration->Class, SFXName(L"RestoreLocalPlayer", 0)) != nullptr;
     }
 
     // Builds the URL to perform the host migration mid-match
@@ -2270,8 +2269,7 @@ namespace
         }
         S.RestoreLocalPlayer = CanRestoreLocalPlayer();
 
-        MILAN_INFOW(ELOG_Matchmaking, L"another player is the new host; rejoining with reservation %S%s", S.ReservationId.c_str(),
-            S.RestoreLocalPlayer ? L", keeping this player's consumables and credits" : L"");
+        MILAN_INFOW(ELOG_Matchmaking, L"another player is the new host; rejoining with reservation %S%s", S.ReservationId.c_str(), S.RestoreLocalPlayer ? L", keeping this player's consumables and credits" : L"");
         ShowHint(Localize(Text::NewHostRejoining), 10.f);
         if (!S.HostPath.Candidates.empty())
         {
