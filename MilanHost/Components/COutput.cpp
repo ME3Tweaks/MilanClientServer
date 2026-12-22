@@ -276,12 +276,16 @@ void COutput::InitMainLogger()
     }
 
 #ifndef _FINAL_RELEASE
-    // In DEBUG and RELEASE builds keep both sinks, and set file to overwrite previous log.
+    // DEBUG and RELEASE builds also log to the console.
     if (ConsoleHandle != nullptr && ConsoleHandle != INVALID_HANDLE_VALUE)
         MainLogger->AddSink(bUseVirtualTerminal ? (ILoggerOutput*)(new ConsoleLoggerOutput(ConsoleHandle)) : new BasicConsoleLoggerOutput(ConsoleHandle));
+#endif
+
+#ifdef _MLN_DEBUG
+    // DEBUG builds overwrite the previous log on each launch.
     MainLogger->AddSink(new FileLoggerOutput{ LogFileName, false });
 #else
-    // In FINAL_RELEASE builds only enable the file sink, which appends until the log expires.
+    // RELEASE and FINAL builds append until the log expires.
     MainLogger->AddSink(new FileLoggerOutput{ LogFileName, true });
 #endif
 
