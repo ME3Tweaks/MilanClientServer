@@ -68,6 +68,8 @@ namespace
     // is left out of this game's searches for a while
     constexpr auto k_quickMatchConnectTimeout = std::chrono::seconds(15);
     constexpr auto k_unreachableLobbySkip = std::chrono::seconds(60);
+    // An invite or link join whose host has not answered this long after the travel is given up
+    constexpr auto k_inviteConnectTimeout = std::chrono::seconds(20);
     constexpr std::size_t k_maxSkippedLobbies = 16;
     constexpr auto k_pollRetryDelay = std::chrono::seconds(2);
     constexpr auto k_stateCheckInterval = std::chrono::milliseconds(250);
@@ -533,6 +535,8 @@ struct MatchmakingState
     std::string                     SearchId{};
     std::string                     SearchKey{};
     std::wstring                    QuickMatchTarget{};
+    // If this is an invite join
+    bool                            InviteJoin{ false };
     std::function<void(CMatchmaking::EQuickMatchOutcome)> QuickMatchDone{};
     PeerPath                        HostPath{};
     bool                            SamePublicAddress{ false };
@@ -1702,6 +1706,7 @@ namespace
     void PollReservation(MatchmakingState& S, std::chrono::milliseconds Delay = {});
     bool TravelToHost(MatchmakingState& S, bool QuickMatch);
     void FailMigration(MatchmakingState& S, wchar_t const* Why);
+    void FailUnreachableJoin(MatchmakingState& S, wchar_t const* Why);
     void Leave(MatchmakingState& S);
 
     void PollReservation(MatchmakingState& S, std::chrono::milliseconds const Delay)
@@ -1713,6 +1718,8 @@ namespace
                 {
                     if (State.AwaitingHostCandidates)
                         FailMigration(State, L"the new host's lobby closed");
+                    else if (!State.JoinedReported && State.InviteJoin && !State.HostAnswered)
+                        FailUnreachableJoin(State, L"the reservation ended");
                     else if (!State.JoinedReported)
                         MILAN_WARNW(ELOG_Matchmaking, L"reservation ended before the join completed");
                     return;
@@ -1772,7 +1779,7 @@ namespace
         return S.AccessKeyRejected ? QuickMatchOutcome::AccessKeyRejected : QuickMatchOutcome::ServerUnavailable;
     }
 
-    // Takes a reservation's credentials and what is known of the path to its host.
+    // Reads a reservation into the session state. Returns false if the reservation is malformed
     bool TakeReservation(MatchmakingState& S, json const& Reservation)
     {
         S.ReservationId = Reservation.at("reservationId").get<std::string>();
@@ -1831,7 +1838,7 @@ namespace
             Target->ToString().c_str(), Target->Kind.c_str(), S.SamePublicAddress ? 1 : 0);
         if (Target->Kind == "Relay")
         {
-            MILAN_INFOW(ELOG_Matchmaking, L"the host has no other usable address; game traffic is relayed through the matchmaker");
+            MILAN_INFOW(ELOG_Matchmaking, L"the host has no other usable address. Game traffic will be relayed through the matchmaker");
         }
         std::string const Proof = Rendezvous::AdmissionProof(S.HostPath.TraversalKey);
         if (Proof.empty())
@@ -2037,6 +2044,7 @@ namespace
                             return;
                         }
 
+                        Session.InviteJoin = true;
                         if (!AcceptReservation(Session, *Reservation, false))
                         {
                             Leave(Session); // Releases the reservation.
@@ -3041,7 +3049,7 @@ namespace
         {
             Endpoint const Through = RelayEndpoint(S, *Relay);
             S.Redirect = HostRedirect{ S.Socket, S.TravelTarget, Through, ERedirect::Relay };
-            MILAN_INFOW(ELOG_Matchmaking, L"no direct answer from %S after %lld ms; game traffic is relayed through the matchmaker (%S)%s",
+            MILAN_INFOW(ELOG_Matchmaking, L"no direct answer from %S after %lld ms. Game traffic will be relayed through the matchmaker (%S)%s",
                 S.TravelTarget.ToString().c_str(), static_cast<long long>(Input.SinceTravel.count()), Through.ToString().c_str(),
                 Input.RelayAnswered ? L"" : L", relay path not verified yet");
         }
@@ -3132,6 +3140,33 @@ namespace
         Game->ProcessEvent(Retry, &Parms);
     }
 
+    // Cancels the pending connection to a host, if any, and clears its progress text
+    void CancelPendingTravel()
+    {
+        constexpr unsigned char k_progressClear = 0; // EProgressMessageType.PMT_Clear
+
+        UGameEngine* const Engine = GameEngine();
+        if (Engine != nullptr && Engine->GPendingLevel != nullptr)
+        {
+            // UGameEngine::Exec CANCEL drops the pending connection and leaves "connection cancelled" as progress text.
+            RunConsoleCommand(L"cancel");
+        }
+        if (Engine != nullptr && Engine->GameViewport != nullptr)
+        {
+            Engine->GameViewport->eventSetProgressMessage(k_progressClear, FString{}, FString{}, FALSE);
+        }
+    }
+
+    // Gives up on joining a host that never answered and tells the player the join failed
+    void FailUnreachableJoin(MatchmakingState& S, wchar_t const* const Why)
+    {
+        MILAN_WARNW(ELOG_Matchmaking, L"no answer from the host at %S (%s); giving up the join",
+            S.TravelTarget.ToString().c_str(), Why);
+        CancelPendingTravel();
+        Leave(S);
+        ReportJoinFailure(Localize(Text::HostUnreachable));
+    }
+
     void TickJoiner(MatchmakingState& S, Clock::time_point const Now)
     {
         bool const Migrating = IsMigrating(S);
@@ -3162,6 +3197,14 @@ namespace
             && Now - S.TravelIssuedAt >= k_quickMatchConnectTimeout)
         {
             RetryUnreachableQuickMatch(S, Now);
+            return;
+        }
+
+        // UE3's own timeout leaves the player on "communicating" with no message, so an invite join gives up first.
+        if (S.InviteJoin && !S.JoinedReported && !S.HostAnswered && Engine != nullptr && Engine->GPendingLevel != nullptr
+            && Now - S.TravelIssuedAt >= k_inviteConnectTimeout)
+        {
+            FailUnreachableJoin(S, L"timed out");
             return;
         }
 
@@ -3366,8 +3409,7 @@ namespace
         MILAN_WARNW(ELOG_Matchmaking, L"%d player(s) from other networks could not connect to this lobby, showed the strict NAT %s", S.FailedJoins, InLobby ? L"dialog" : L"hint");
     }
 
-    // Host traffic for a listening game. Nothing goes out while it is not listening, so a game
-    // that stopped hosting cannot answer a migration check; TickHosting ends the lobby if that lasts.
+    // Keeps a hosted lobby registered with the matchmaker, and connects to players that are joining it
     void TickHostedLobby(MatchmakingState& S, Clock::time_point const Now)
     {
         if (S.AdoptUntil != Clock::time_point{})
@@ -4176,8 +4218,11 @@ bool CMatchmaking::IsRedeemingJoinCode() const
         // Pending join in progress
         return true;
     }
-    // Check if rejoining via host migration
-    return mp_state->Role == EMatchmakingRole::Joiner && !mp_state->InviteCode.empty() && mp_state->ReservationId.empty() && !mp_state->JoinedReported;
+    // Redeeming the code, then traveling until the host answers, so the Joining box stays up through
+    // the direct, UPnP and relay attempts
+    MatchmakingState const& S = *mp_state;
+    return S.Role == EMatchmakingRole::Joiner && !S.InviteCode.empty() && !S.JoinedReported
+        && (S.ReservationId.empty() || (S.InviteJoin && !S.HostAnswered));
 }
 
 void CMatchmaking::CancelJoinCode()
@@ -4194,6 +4239,10 @@ void CMatchmaking::CancelJoinCode()
     mp_state->PendingJoinLeftMainMenu = false;
     if (mp_state->Role == EMatchmakingRole::Joiner)
     {
+        if (mp_state->TravelIssued)
+        {
+            CancelPendingTravel();
+        }
         // Ignore replies
         Leave(*mp_state);
     }
@@ -4415,7 +4464,16 @@ void CMatchmaking::CancelQuickMatch()
 {
     if (mp_state != nullptr && mp_state->Role == EMatchmakingRole::Joiner
         && (mp_state->QuickMatchDone || !mp_state->SearchId.empty()) && !mp_state->JoinedReported)
+    {
+        // Already joining a match
+        // Need to stop the connection too, or it could end up loading the host's game anyways
+        if (mp_state->TravelIssued)
+        {
+            CancelPendingTravel();
+        }
+        MILAN_INFOW(ELOG_Matchmaking, L"quick match cancelled%s", mp_state->TravelIssued ? L" while joining a match" : L"");
         Leave(*mp_state);
+    }
 }
 
 std::wstring CMatchmaking::QuickMatchConnectString() const
@@ -4644,11 +4702,7 @@ void CMatchmaking::RegisterCommands()
         });
 }
 
-// UE3's UWorld::TickNetClient reported a closed server connection through
-// SetProgress(PMT_ConnectionFailure). LE3's UWorld::Tick no longer calls it, because ME3
-// learned of a departed host from Blaze, so a client never noticed. A lobby member asks the
-// matchmaker for a new host first; otherwise, or if that fails, the loss is reported the same
-// way as UE3 did, once per connection, and On_ConnectionError shows the host-left prompt.
+// Checks if the connection to the host was lost, and starts host migration or reports the lost connection
 void CMatchmaking::TickLostHost()
 {
     UWorld* const World = CurrentWorld();
@@ -4767,7 +4821,7 @@ bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const 
             S.HostAnswered = true;
             if (Relayed || S.TravelTarget.Kind == "Relay")
             {
-                MILAN_INFOW(ELOG_Matchmaking, L"the host answered; game traffic is relayed through the matchmaker");
+                MILAN_INFOW(ELOG_Matchmaking, L"the host answered. Game traffic will be relayed through the matchmaker");
             }
         }
 

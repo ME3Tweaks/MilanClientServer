@@ -100,7 +100,7 @@ public:
      */
     EJoinCodeResult QueueJoinCode(std::string Code);
 
-    /** Returns if a code is being redeemed to a reservation */
+    /** Returns if a join code is being redeemed, or its join is traveling and the host has not answered yet */
     bool IsRedeemingJoinCode() const;
 
     /** Aborts requesting a reservation */
