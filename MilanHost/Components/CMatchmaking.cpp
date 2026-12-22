@@ -64,6 +64,7 @@ namespace
     constexpr auto k_probeWindow = std::chrono::seconds(15);
     constexpr auto k_relayBindRetry = std::chrono::seconds(1);
     constexpr auto k_relayKeepalive = std::chrono::seconds(15);
+    constexpr auto k_relayHintDelay = std::chrono::seconds(1);
     // A quick match host that sends nothing this long after the travel is given up, and its lobby
     // is left out of this game's searches for a while
     constexpr auto k_quickMatchConnectTimeout = std::chrono::seconds(15);
@@ -547,6 +548,8 @@ struct MatchmakingState
     int                             ReportedPort{ -1 };
     std::string                     ReportedCandidates{};
     bool                            JoinedReported{ false };
+    bool                            RelayHintShown{ false };        // Told the player this join goes through the relay
+    Clock::time_point               LoadScreenClosedAt{};           // Unset while the load screen is up
     long long                       ReservationVersion{ -1 };
     // Migration: a member that lost its host waits for the matchmaker's decision, then, if
     // another member takes over, for that host's lobby to come up. Both end by the deadline.
@@ -791,6 +794,18 @@ namespace
         return true;
     }
 
+    // Returns if the load screen is showing
+    bool IsLoadScreenUp()
+    {
+        UGameEngine* const Engine = GameEngine();
+        if (Engine == nullptr || !Engine->IsA(USFXEngine::StaticClass()))
+        {
+            return false;
+        }
+        USFXLoadMovieManager* const Movies = static_cast<USFXEngine*>(Engine)->LoadMovieManager;
+        return Movies != nullptr && Movies->IsLoadingMoviePlaying();
+    }
+
     // Queues the game's modal message box with an OK button, the way
     // SFXPlayerController.NotifyInviteFailed reports a failed platform invite.
     // A box replaces a queued one of the same name rather than stacking. Invite failures use the
@@ -842,6 +857,7 @@ namespace
         constexpr LocalizedText AccessKeyRejected{ 49875718, L"The matchmaking server's password is missing or wrong. Check it in Options > Network." };
         constexpr LocalizedText UpdateAvailable{ 49875721, L"Legendary Edition Multiplayer {0} is available. Update to find more players." };
         constexpr LocalizedText Kicked{ 49875722, L"You were removed from this lobby. Try again later." };
+        constexpr LocalizedText ConnectedViaRelay{ 49875723, L"Connected via matchmaker relay" };
         constexpr LocalizedText StrictNat{ 724659, L"Players may experience difficulties connecting to your game due to network configuration restrictions." };
     }
 
@@ -3167,6 +3183,31 @@ namespace
         ReportJoinFailure(Localize(Text::HostUnreachable));
     }
 
+    // Shows a hint once the player has loaded into a host's game that they are connected to through the relay
+    void TickRelayHint(MatchmakingState& S, Clock::time_point const Now)
+    {
+        constexpr float k_hintSeconds = 6.f;
+        bool const Relayed = S.TravelTarget.Kind == "Relay" || (S.Redirect && S.Redirect->Kind == ERedirect::Relay);
+        if (S.RelayHintShown || !S.JoinedReported || !S.HostAnswered || !Relayed)
+        {
+            return;
+        }
+        if (IsLevelTransitioning() || IsLoadScreenUp())
+        {
+            S.LoadScreenClosedAt = {};
+            return;
+        }
+        if (S.LoadScreenClosedAt == Clock::time_point{})
+        {
+            S.LoadScreenClosedAt = Now;
+        }
+        // The load screen can close and reopen between loads, so wait for it to stay closed
+        if (Now - S.LoadScreenClosedAt >= k_relayHintDelay && ShowHint(Localize(Text::ConnectedViaRelay), k_hintSeconds))
+        {
+            S.RelayHintShown = true;
+        }
+    }
+
     void TickJoiner(MatchmakingState& S, Clock::time_point const Now)
     {
         bool const Migrating = IsMigrating(S);
@@ -3249,6 +3290,7 @@ namespace
                 S.MemberMaxPlayers = Slots;
             }
         }
+        TickRelayHint(S, Now);
     }
 
     // Registers a hosted game once its settings are known, and closes the lobby when hosting ends.
