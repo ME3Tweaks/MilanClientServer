@@ -9,6 +9,8 @@ namespace
     constexpr std::uint8_t k_version = 1;
     constexpr std::uint8_t k_typeBindingRequest = 1;
     constexpr std::uint8_t k_typeBindingResponse = 2;
+    constexpr std::uint8_t k_typeRelayBind = 3;
+    constexpr std::uint8_t k_typeRelayBound = 4;
     constexpr std::size_t k_tagLength = 16;
 
     constexpr std::array<std::uint8_t, 4> k_discoveryMagic{ 'M', 'L', 'N', 'R' };
@@ -112,6 +114,11 @@ namespace Rendezvous
         if (Length == k_discoveryResponseLength && HasMagic(Data, k_discoveryMagic) && Data[5] == k_typeBindingResponse)
             return EPacket::DiscoveryResponse;
 
+        if (Length == k_relayBoundLength && HasMagic(Data, k_discoveryMagic) && Data[5] == k_typeRelayBound)
+        {
+            return EPacket::RelayBound;
+        }
+
         if (Length == k_probeLength && HasMagic(Data, k_probeMagic)
             && (Data[5] == static_cast<std::uint8_t>(EProbeType::Probe) || Data[5] == static_cast<std::uint8_t>(EProbeType::Ack)))
         {
@@ -139,6 +146,36 @@ namespace Rendezvous
         if (Classify(Packet.data(), Packet.size()) != EPacket::DiscoveryResponse
             || !IsZero(Packet.data() + 6, 2) || !IsZero(Packet.data() + 38, 2)
             || !std::equal(TicketId.begin(), TicketId.end(), Packet.begin() + 8)
+            || !CheckTag(Secret, Packet.first(40), Packet.data() + 40))
+        {
+            return false;
+        }
+
+        OutSequence = ReadU64(Packet.data() + 24);
+        std::copy_n(Packet.data() + 32, 4, reinterpret_cast<std::uint8_t*>(&OutAddressNetworkOrder));
+        OutPort = static_cast<std::uint16_t>((Packet[36] << 8) | Packet[37]);
+        return true;
+    }
+
+    void WriteRelayBind(std::span<std::uint8_t, k_relayBindLength> const Out, ERelaySide const Side,
+        Id16 const& SessionId, std::uint64_t const Sequence, Key const& Secret)
+    {
+        std::fill(Out.begin(), Out.end(), std::uint8_t{ 0 });
+        std::copy(k_discoveryMagic.begin(), k_discoveryMagic.end(), Out.begin());
+        Out[4] = k_version;
+        Out[5] = k_typeRelayBind;
+        Out[6] = static_cast<std::uint8_t>(Side);
+        std::copy(SessionId.begin(), SessionId.end(), Out.begin() + 8);
+        WriteU64(Out.data() + 24, Sequence);
+        ComputeTag(Secret, Out.first(48), Out.data() + 48);
+    }
+
+    bool ReadRelayBound(std::span<std::uint8_t const> const Packet, ERelaySide const Side, Id16 const& SessionId, Key const& Secret,
+        std::uint64_t& OutSequence, std::uint32_t& OutAddressNetworkOrder, std::uint16_t& OutPort)
+    {
+        if (Classify(Packet.data(), Packet.size()) != EPacket::RelayBound
+            || Packet[6] != static_cast<std::uint8_t>(Side) || Packet[7] != 0 || !IsZero(Packet.data() + 38, 2)
+            || !std::equal(SessionId.begin(), SessionId.end(), Packet.begin() + 8)
             || !CheckTag(Secret, Packet.first(40), Packet.data() + 40))
         {
             return false;

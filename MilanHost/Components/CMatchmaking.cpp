@@ -68,7 +68,8 @@ namespace
     constexpr int k_natTestAttempts = 5;
     constexpr auto k_probeInterval = std::chrono::milliseconds(500);
     constexpr auto k_probeWindow = std::chrono::seconds(15);
-    constexpr auto k_mappedFallbackDelay = std::chrono::seconds(3);
+    constexpr auto k_relayBindRetry = std::chrono::seconds(1);
+    constexpr auto k_relayKeepalive = std::chrono::seconds(15);
     // A quick match host that sends nothing this long after the travel is given up, and its lobby
     // is left out of this game's searches for a while
     constexpr auto k_quickMatchConnectTimeout = std::chrono::seconds(15);
@@ -298,14 +299,57 @@ struct DiscoveryState
     }
 };
 
-// A joiner sends UE3's traffic for its travel target to the port the host's probes came from
-// (a host behind a symmetric NAT), and shows the replies as coming from the target
+// Holds information about a relay connection
+struct RelayLink
+{
+    Rendezvous::Id16                SessionId{};
+    Rendezvous::Key                 Secret{};
+    std::uint16_t                   Port{ 0 };
+    std::uint64_t                   Sequence{ 0 };
+    Clock::time_point               NextBind{};
+    bool                            Bound{ false };         // The relay confirmed a bind
+    bool                            Answered{ false };      // A probe ack came back through the relay
+    bool                            Carried{ false };       // Host: game traffic arrived through the relay
+
+    bool SameSession(RelayLink const& Other) const { return SessionId == Other.SessionId && Port == Other.Port; }
+
+    /** Reads the relay offer from the matchmaker's response. Returns nothing if there is no valid offer */
+    static std::optional<RelayLink> FromJson(json const& Parent)
+    {
+        auto const Offer = Parent.find("relay");
+        if (Offer == Parent.end() || !Offer->is_object())
+        {
+            return std::nullopt;
+        }
+        RelayLink Result{};
+        int const Port = Offer->value("port", 0);
+        if (Port < 1 || Port > 65535
+            || !Rendezvous::DecodeBase64Url(Offer->value("sessionId", std::string{}), Result.SessionId)
+            || !Rendezvous::DecodeBase64Url(Offer->value("secret", std::string{}), Result.Secret))
+        {
+            MILAN_WARNW(ELOG_Matchmaking, L"ignoring a malformed relay offer");
+            return std::nullopt;
+        }
+        Result.Port = static_cast<std::uint16_t>(Port);
+        Result.NextBind = Clock::now();
+        return Result;
+    }
+};
+
+// Denotes a type of traffic redirect
+enum class ERedirect
+{
+    Probe,      // The port the host's probes came from (a host behind a symmetric NAT)
+    Mapped,     // The host's UPnP port, as the target did not answer
+    Relay,      // Matchmaker relay
+};
+
 struct HostRedirect
 {
     FSocket*                        Socket{ nullptr };
     Endpoint                        Target{};
     Endpoint                        Actual{};
-    bool                            Mapped{ false };
+    ERedirect                       Kind{ ERedirect::Probe };
 };
 
 struct PeerPath
@@ -319,6 +363,7 @@ struct PeerPath
     std::uint64_t                   ProbeSequence{ 0 };
     std::optional<Endpoint>         Verified{};
     std::optional<Endpoint>         ProbedBy{};
+    std::optional<RelayLink>        Relay{};
     bool                            Joined{ false };
 };
 
@@ -1288,6 +1333,48 @@ namespace
         return gp_clientConfig == nullptr || gp_clientConfig->PortMappingEnabled;
     }
 
+    bool RelayAllowed()
+    {
+        return gp_clientConfig == nullptr || gp_clientConfig->RelayEnabled;
+    }
+
+    // Returns if the debug setting that makes joins only use the relay is on
+    bool RelayOnly()
+    {
+        return RelayAllowed() && gp_clientConfig != nullptr && gp_clientConfig->RelayOnly;
+    }
+
+    Endpoint RelayEndpoint(MatchmakingState const& S, RelayLink const& Relay)
+    {
+        return Endpoint{ S.ServerAddress, Relay.Port, "Relay" };
+    }
+
+    bool IsRelayEndpoint(MatchmakingState const& S, PeerPath const& Path, Endpoint const& From)
+    {
+        return Path.Relay && S.ServerAddress != 0 && From.Address == S.ServerAddress && From.Port == Path.Relay->Port;
+    }
+
+    // Stores the relay offer from the matchmaker's response on the path, and adds the relay to the list of candidates
+    void AdoptRelayOffer(MatchmakingState const& S, PeerPath& Path, json const& Parent, std::vector<Endpoint>& Candidates, bool const AppendWhenEmpty)
+    {
+        std::optional<RelayLink> Offer = RelayAllowed() && S.ServerAddress != 0 ? RelayLink::FromJson(Parent) : std::nullopt;
+        if (!Offer)
+        {
+            Path.Relay.reset();
+        }
+        else if (!Path.Relay || !Path.Relay->SameSession(*Offer))
+        {
+            MILAN_INFOW(ELOG_Matchmaking, L"relay offered on %S (reservation %S)", RelayEndpoint(S, *Offer).ToString().c_str(), Path.ReservationId.c_str());
+            Path.Relay = std::move(Offer);
+        }
+
+        // A joiner waits for the host's own candidates, so the relay must not make an empty list look ready
+        if (Path.Relay && (AppendWhenEmpty || !Candidates.empty()))
+        {
+            Candidates.push_back(RelayEndpoint(S, *Path.Relay));
+        }
+    }
+
     // The router's forwarded port, once it is known to forward the public address the matchmaker sees
     int AdvertisedMappedPort(MatchmakingState const& S)
     {
@@ -1426,6 +1513,7 @@ namespace
 
             std::vector<Endpoint> Candidates = ParseCandidates(Introduction.at("joinerCandidates"),
                 reinterpret_cast<std::uint8_t const*>(&S.ServerAddress)[0] == 127);
+            AdoptRelayOffer(S, Path, Introduction, Candidates, true);
             if (Candidates != Path.Candidates)
             {
                 for (auto const& Candidate : Candidates)
@@ -1547,7 +1635,11 @@ namespace
                 State.LastStateBody = State0.dump();
                 State.Revision = 1;
                 State0["revision"] = State.Revision;
-                json const Request{ { "gameVersion", State.ModVersion },{ "state", State0 } };
+                json Request{ { "gameVersion", State.ModVersion },{ "state", State0 } };
+                if (RelayAllowed())
+                {
+                    Request["relay"] = true;
+                }
 
                 PostHttp(State, false, L"POST", "/v1/lobbies", "", Request.dump(), [](MatchmakingState& Session, MatchmakingNet::HttpResult const& Result)
                     {
@@ -1607,7 +1699,12 @@ namespace
             return Mapped;
         }
         // Left with a loopback-registered host, whose LAN addresses are all that reach it from elsewhere.
-        return Find("Lan");
+        if (auto Lan = Find("Lan"))
+        {
+            return Lan;
+        }
+        // The relay is a fallback for a silent target, never a first choice while anything else exists
+        return Find("Relay");
     }
 
     void PollReservation(MatchmakingState& S, std::chrono::milliseconds Delay = {});
@@ -1639,6 +1736,7 @@ namespace
                 State.SamePublicAddress = Status->at("samePublicAddress").get<bool>();
                 std::vector<Endpoint> Candidates = ParseCandidates(Status->at("hostCandidates"),
                     reinterpret_cast<std::uint8_t const*>(&State.ServerAddress)[0] == 127);
+                AdoptRelayOffer(State, State.HostPath, *Status, Candidates, false);
                 if (Candidates != State.HostPath.Candidates)
                 {
                     for (auto const& Candidate : Candidates)
@@ -1702,6 +1800,7 @@ namespace
         S.HostPath.Pair = Rendezvous::DerivePairId(S.HostPath.TraversalKey);
         S.HostPath.Candidates = ParseCandidates(Reservation.at("hostCandidates"),
             reinterpret_cast<std::uint8_t const*>(&S.ServerAddress)[0] == 127);
+        AdoptRelayOffer(S, S.HostPath, Reservation, S.HostPath.Candidates, false);
         S.HostPath.ProbeUntil = Clock::now() + k_probeWindow;
         S.HostPath.NextProbe = Clock::now();
         S.SamePublicAddress = Reservation.at("samePublicAddress").get<bool>();
@@ -1716,7 +1815,20 @@ namespace
 
     bool TravelToHost(MatchmakingState& S, bool const QuickMatch)
     {
-        std::optional<Endpoint> const Target = ChooseTravelTarget(S.HostPath.Candidates, S.SamePublicAddress);
+        std::optional<Endpoint> Target = ChooseTravelTarget(S.HostPath.Candidates, S.SamePublicAddress);
+        if (RelayOnly())
+        {
+            auto const Relay = std::find_if(S.HostPath.Candidates.begin(), S.HostPath.Candidates.end(), [](Endpoint const& Candidate) { return Candidate.Kind == "Relay"; });
+            if (Relay != S.HostPath.Candidates.end())
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"[milan.network] relay_only: skipping direct candidates");
+                Target = *Relay;
+            }
+            else
+            {
+                MILAN_WARNW(ELOG_Matchmaking, L"[milan.network] relay_only: the matchmaker offered no relay, joining directly");
+            }
+        }
         if (!Target)
         {
             MILAN_ERRORW(ELOG_Matchmaking, L"reservation has no usable host candidates");
@@ -1725,6 +1837,10 @@ namespace
 
         MILAN_INFOW(ELOG_Matchmaking, L"joining via %S (%S, same public address: %d)",
             Target->ToString().c_str(), Target->Kind.c_str(), S.SamePublicAddress ? 1 : 0);
+        if (Target->Kind == "Relay")
+        {
+            MILAN_INFOW(ELOG_Matchmaking, L"the host has no other usable address; game traffic is relayed through the matchmaker");
+        }
         std::string const Proof = Rendezvous::AdmissionProof(S.HostPath.TraversalKey);
         if (Proof.empty())
             return false;
@@ -1845,6 +1961,10 @@ namespace
                 {
                     Request["portMapped"] = true;
                 }
+                if (RelayAllowed())
+                {
+                    Request["relay"] = true;
+                }
                 PostHttp(State, false, L"POST", "/v1/searches", "", Request.dump(),
                     [](MatchmakingState& Session, MatchmakingNet::HttpResult const& Result)
                     {
@@ -1910,7 +2030,11 @@ namespace
         // and tells the player why: the join may have come from a link or Discord.
         FetchInfo(S, [InviteCode](MatchmakingState& State)
             {
-                json const Request{ { "inviteCode", InviteCode },{ "gameVersion", State.ModVersion } };
+                json Request{ { "inviteCode", InviteCode },{ "gameVersion", State.ModVersion } };
+                if (RelayAllowed())
+                {
+                    Request["relay"] = true;
+                }
                 PostHttp(State, false, L"POST", "/v1/invites/redeem", "", Request.dump(), [](MatchmakingState& Session, MatchmakingNet::HttpResult const& Result)
                     {
                         std::optional<json> const Reservation = SuccessJson(Result, "invite redemption");
@@ -2727,6 +2851,20 @@ namespace
         // A new socket means a new NAT mapping.
         S.Discovery.Restart();
         S.Redirect.reset();
+        auto const Rebind = [](PeerPath& Path)
+            {
+                if (Path.Relay)
+                {
+                    Path.Relay->Bound = false;
+                    Path.Relay->Answered = false;
+                    Path.Relay->NextBind = Clock::now();
+                }
+            };
+        Rebind(S.HostPath);
+        for (auto& [Id, Path] : S.Joiners)
+        {
+            Rebind(Path);
+        }
     }
 
     void TickDiscovery(MatchmakingState& S, Clock::time_point const Now)
@@ -2824,54 +2962,116 @@ namespace
 
         std::array<std::uint8_t, Rendezvous::k_probeLength> Packet{};
         Rendezvous::WriteProbe(Packet, Rendezvous::EProbeType::Probe, Direction, Path.Pair, ++Path.ProbeSequence, Path.TraversalKey);
+        bool const SkipDirect = Path.Relay && RelayOnly();
         for (auto const& Candidate : Path.Candidates)
+        {
+            // The relay only forwards once bound, and needs no more probes once one came back through it
+            bool const IsRelay = IsRelayEndpoint(S, Path, Candidate);
+            if ((IsRelay && (!Path.Relay->Bound || Path.Relay->Answered)) || (!IsRelay && SkipDirect))
+            {
+                continue;
+            }
             SendDatagram(S.Socket, Packet, Candidate.Address, Candidate.Port);
+        }
         Path.NextProbe = Now + k_probeInterval;
     }
 
-    // Updates what port traffic should go through on the host
+    // Sends a bind packet to the relay when one is due, to connect to it and then keep the connection alive
+    void TickRelayBind(MatchmakingState& S, PeerPath& Path, Rendezvous::ERelaySide const Side, Clock::time_point const Now)
+    {
+        if (!Path.Relay || S.Socket == nullptr || S.ServerAddress == 0 || Now < Path.Relay->NextBind)
+        {
+            return;
+        }
+        RelayLink& Relay = *Path.Relay;
+        std::array<std::uint8_t, Rendezvous::k_relayBindLength> Packet{};
+        Rendezvous::WriteRelayBind(Packet, Side, Relay.SessionId, ++Relay.Sequence, Relay.Secret);
+        SendDatagram(S.Socket, Packet, S.ServerAddress, Relay.Port);
+        Relay.NextBind = Now + (Relay.Bound ? k_relayKeepalive : k_relayBindRetry);
+    }
+
+    // Redirects a joiner's game traffic to the address the host's probe came from
     void UpdateHostRedirect(MatchmakingState& S, FSocket* const Socket, Endpoint const& From)
     {
-        if (!S.TravelIssued || S.HostAnswered || !NatTraversal::ShouldRedirect(S.TravelTarget.Kind, ToNat(S.TravelTarget), ToNat(From)))
+        if (!S.TravelIssued || S.HostAnswered || IsRelayEndpoint(S, S.HostPath, From) || !NatTraversal::ShouldRedirect(S.TravelTarget.Kind, ToNat(S.TravelTarget), ToNat(From)))
         {
             return;
         }
-        if (S.Redirect && S.Redirect->Socket == Socket && (S.Redirect->Actual == From || S.Redirect->Mapped))
+        if (S.Redirect && S.Redirect->Socket == Socket && (S.Redirect->Actual == From || S.Redirect->Kind != ERedirect::Probe))
         {
             // Not updated
-            // Mapped fallback was chosen because this path already failed
+            // A fallback was chosen because this path already failed
             return;
         }
-        S.Redirect = HostRedirect{ Socket, S.TravelTarget, From };
+        S.Redirect = HostRedirect{ Socket, S.TravelTarget, From, ERedirect::Probe };
         MILAN_INFOW(ELOG_Matchmaking, L"updating host redirect to %S", From.ToString().c_str());
     }
 
-    // Sends a joiner's game traffic to host's UPnP port when the hole-punched target stays silent
-    void TickMappedFallback(MatchmakingState& S, Clock::time_point const Now)
+    // Switches a joiner to the host's UPnP port, and then the relay, when the host isn't answering
+    void TickFallback(MatchmakingState& S, Clock::time_point const Now)
     {
-        if (S.Role != EMatchmakingRole::Joiner || S.Socket == nullptr || !S.TravelIssued || S.HostAnswered || (S.Redirect && S.Redirect->Mapped))
+        if (S.Role != EMatchmakingRole::Joiner || S.Socket == nullptr || !S.TravelIssued || S.HostAnswered)
         {
             return;
         }
         auto const Mapped = std::find_if(S.HostPath.Candidates.begin(), S.HostPath.Candidates.end(), [](Endpoint const& Candidate) { return Candidate.Kind == "PublicMapped"; });
-        if (Mapped == S.HostPath.Candidates.end())
-        {
-            return;
-        }
+        bool const HasMapped = Mapped != S.HostPath.Candidates.end();
+        std::optional<RelayLink> const& Relay = S.HostPath.Relay;
+        std::optional<Endpoint> const& Verified = S.HostPath.Verified;
 
-        NatTraversal::MappedFallbackInput Input{};
+        NatTraversal::FallbackInput Input{};
         Input.TargetKind = S.TravelTarget.Kind;
         Input.Target = ToNat(S.TravelTarget);
-        Input.Mapped = ToNat(*Mapped);
-        Input.TargetAnswered = S.HostPath.Verified && *S.HostPath.Verified == S.TravelTarget;
-        Input.MappedAnswered = S.HostPath.Verified && *S.HostPath.Verified == *Mapped;
-        Input.DelayElapsed = Now - S.TravelIssuedAt >= k_mappedFallbackDelay;
-        if (!NatTraversal::ShouldUseMappedFallback(Input))
+        Input.Mapped = HasMapped ? ToNat(*Mapped) : NatTraversal::Address{};
+        Input.RelayBound = Relay && Relay->Bound && S.ServerAddress != 0;
+        Input.TargetAnswered = Verified && *Verified == S.TravelTarget;
+        Input.MappedAnswered = HasMapped && Verified && *Verified == *Mapped;
+        Input.DirectAnswered = Verified.has_value();
+        Input.RelayAnswered = Relay && Relay->Answered;
+        Input.SinceTravel = std::chrono::duration_cast<std::chrono::milliseconds>(Now - S.TravelIssuedAt);
+        if (S.Redirect && S.Redirect->Socket == S.Socket)
+        {
+            Input.Current = S.Redirect->Kind == ERedirect::Mapped ? NatTraversal::EFallback::Mapped
+                : S.Redirect->Kind == ERedirect::Relay ? NatTraversal::EFallback::Relay : NatTraversal::EFallback::None;
+        }
+
+        NatTraversal::EFallback const Next = NatTraversal::NextFallback(Input);
+        if (Next == Input.Current)
         {
             return;
         }
-        S.Redirect = HostRedirect{ S.Socket, S.TravelTarget, *Mapped, true };
-        MILAN_INFOW(ELOG_Matchmaking, L"no answer from %S, sending game traffic to host's UPnP port %S", S.TravelTarget.ToString().c_str(), Mapped->ToString().c_str());
+        if (Next == NatTraversal::EFallback::Mapped)
+        {
+            S.Redirect = HostRedirect{ S.Socket, S.TravelTarget, *Mapped, ERedirect::Mapped };
+            MILAN_INFOW(ELOG_Matchmaking, L"no answer from %S, sending game traffic to host's UPnP port %S", S.TravelTarget.ToString().c_str(), Mapped->ToString().c_str());
+        }
+        else if (Next == NatTraversal::EFallback::Relay)
+        {
+            Endpoint const Through = RelayEndpoint(S, *Relay);
+            S.Redirect = HostRedirect{ S.Socket, S.TravelTarget, Through, ERedirect::Relay };
+            MILAN_INFOW(ELOG_Matchmaking, L"no direct answer from %S after %lld ms; game traffic is relayed through the matchmaker (%S)%s",
+                S.TravelTarget.ToString().c_str(), static_cast<long long>(Input.SinceTravel.count()), Through.ToString().c_str(),
+                Input.RelayAnswered ? L"" : L", relay path not verified yet");
+        }
+    }
+
+    // Returns a description of a path's relay state for the status command
+    std::wstring DescribeRelay(MatchmakingState const& S, PeerPath const& Path)
+    {
+        if (!Path.Relay)
+        {
+            return L"not offered";
+        }
+        std::wstring Text = (Path.Relay->Bound ? L"bound to " : L"binding to ") + Widen(RelayEndpoint(S, *Path.Relay).ToString());
+        if (Path.Relay->Answered)
+        {
+            Text += L", probes answered";
+        }
+        if (Path.Relay->Carried)
+        {
+            Text += L", game traffic relayed through the matchmaker";
+        }
+        return Text;
     }
 
     // The lobby size the host's lobby replicates (SFXGRIMP_Lobby.NumPlayerSlots), or 0 outside the
@@ -3218,6 +3418,7 @@ namespace
             SendHeartbeat(S);
         }
         for (auto& [Id, Path] : S.Joiners) {
+            TickRelayBind(S, Path, Rendezvous::ERelaySide::Host, Now);
             TickProbes(S, Path, Rendezvous::EDirection::HostToJoiner, Now);
         }
         TickNatWarning(S);
@@ -4406,9 +4607,25 @@ void CMatchmaking::RegisterCommands()
             {
                 MILAN_INFOW(ELOG_Matchmaking, L"  UPnP: %s", S.PortMap.State == PortMapping::EState::Working ? L"asking the router" : L"idle");
             }
-            if (S.Redirect)
+            if (!RelayAllowed())
             {
-                MILAN_INFOW(ELOG_Matchmaking, L"  game traffic for %S is being rerouted to %S (%s)", S.Redirect->Target.ToString().c_str(), S.Redirect->Actual.ToString().c_str(), S.Redirect->Mapped ? L"host's UPnP port as the target did not answer" : L"host's NAT answered from that port");
+                MILAN_INFOW(ELOG_Matchmaking, L"  relay: turned off ([milan.network] relay)");
+            }
+            else if (RelayOnly())
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  relay: relay_only debug setting on, direct candidates are skipped");
+            }
+            if (S.Redirect && S.Redirect->Kind == ERedirect::Relay)
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  game traffic for %S is relayed through the matchmaker (%S) as no direct path answered", S.Redirect->Target.ToString().c_str(), S.Redirect->Actual.ToString().c_str());
+            }
+            else if (S.Redirect)
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  game traffic for %S is being rerouted to %S (%s)", S.Redirect->Target.ToString().c_str(), S.Redirect->Actual.ToString().c_str(), S.Redirect->Kind == ERedirect::Mapped ? L"host's UPnP port as the target did not answer" : L"host's NAT answered from that port");
+            }
+            else if (S.Role == EMatchmakingRole::Joiner && S.TravelIssued && S.TravelTarget.Kind == "Relay")
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"  game traffic is relayed through the matchmaker (%S): the host had no other usable address", S.TravelTarget.ToString().c_str());
             }
             if (S.MigrationPending)
                 MILAN_INFOW(ELOG_Matchmaking, L"  lost the host; waiting for the matchmaker to choose a new one");
@@ -4423,13 +4640,13 @@ void CMatchmaking::RegisterCommands()
                     MILAN_INFOW(ELOG_Matchmaking, L"  %d player(s) from other networks recently could not connect (%S)", S.FailedJoins, S.Reachability.c_str());
                 }
                 for (auto const& [Id, Path] : S.Joiners)
-                    MILAN_INFOW(ELOG_Matchmaking, L"  joiner %S: %zu candidates, verified %S, joined %d", Id.c_str(), Path.Candidates.size(),
-                        Path.Verified ? Path.Verified->ToString().c_str() : "no", Path.Joined ? 1 : 0);
+                    MILAN_INFOW(ELOG_Matchmaking, L"  joiner %S: %zu candidates, verified %S, joined %d, relay %s", Id.c_str(), Path.Candidates.size(),
+                        Path.Verified ? Path.Verified->ToString().c_str() : "no", Path.Joined ? 1 : 0, DescribeRelay(S, Path).c_str());
             }
             else if (S.Role == EMatchmakingRole::Joiner)
             {
-                MILAN_INFOW(ELOG_Matchmaking, L"  reservation %S, verified host %S, joined %d", S.ReservationId.c_str(),
-                    S.HostPath.Verified ? S.HostPath.Verified->ToString().c_str() : "no", S.JoinedReported ? 1 : 0);
+                MILAN_INFOW(ELOG_Matchmaking, L"  reservation %S, verified host %S, joined %d, relay %s", S.ReservationId.c_str(),
+                    S.HostPath.Verified ? S.HostPath.Verified->ToString().c_str() : "no", S.JoinedReported ? 1 : 0, DescribeRelay(S, S.HostPath).c_str());
             }
             return true;
         });
@@ -4513,7 +4730,7 @@ void CMatchmaking::On_GameEngineTick(float const Delta)
     TickDiscovery(S, Now);
     TickNatTest(S, Now);
     TickPortMapping(S);
-    TickMappedFallback(S, Now);
+    TickFallback(S, Now);
     UpdatePauseInviteAvailability(S, Now);
 
     if (S.Role == EMatchmakingRole::Host && !S.LobbyId.empty())
@@ -4524,6 +4741,7 @@ void CMatchmaking::On_GameEngineTick(float const Delta)
     else if (S.Role == EMatchmakingRole::Joiner)
     {
         TickJoiner(S, Now);
+        TickRelayBind(S, S.HostPath, Rendezvous::ERelaySide::Joiner, Now);
         TickProbes(S, S.HostPath, Rendezvous::EDirection::JoinerToHost, Now);
     }
 
@@ -4542,16 +4760,37 @@ bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const 
         if (mp_state == nullptr || Source == nullptr || ::GetCurrentThreadId() != mp_state->GameThreadId)
             return false;
 
+        MatchmakingState& S = *mp_state;
         // UE3 matches packets by connection by address, so redirected traffic needs to use the actual travel target
-        if (std::optional<HostRedirect> const& R = mp_state->Redirect; R && R->Socket == Socket && Source->sin_addr.s_addr == R->Actual.Address && ntohs(Source->sin_port) == R->Actual.Port)
+        bool Relayed = false;
+        if (std::optional<HostRedirect> const& R = S.Redirect; R && R->Socket == Socket && Source->sin_addr.s_addr == R->Actual.Address && ntohs(Source->sin_port) == R->Actual.Port)
         {
             *Source = ToSockaddr(R->Target.Address, R->Target.Port);
+            Relayed = R->Kind == ERedirect::Relay;
         }
 
         // Game traffic from the host a joiner traveled to
-        if (mp_state->TravelIssued && !mp_state->HostAnswered && Source->sin_addr.s_addr == mp_state->TravelTarget.Address && ntohs(Source->sin_port) == mp_state->TravelTarget.Port)
+        if (S.TravelIssued && !S.HostAnswered && Source->sin_addr.s_addr == S.TravelTarget.Address && ntohs(Source->sin_port) == S.TravelTarget.Port)
         {
-            mp_state->HostAnswered = true;
+            S.HostAnswered = true;
+            if (Relayed || S.TravelTarget.Kind == "Relay")
+            {
+                MILAN_INFOW(ELOG_Matchmaking, L"the host answered; game traffic is relayed through the matchmaker");
+            }
+        }
+
+        // A host learns which joiner's game traffic arrives through its relay session
+        if (S.Role == EMatchmakingRole::Host && S.ServerAddress != 0 && Source->sin_addr.s_addr == S.ServerAddress)
+        {
+            Endpoint const From{ Source->sin_addr.s_addr, ntohs(Source->sin_port),{} };
+            for (auto& [Id, Path] : S.Joiners)
+            {
+                if (IsRelayEndpoint(S, Path, From) && !Path.Relay->Carried)
+                {
+                    Path.Relay->Carried = true;
+                    MILAN_INFOW(ELOG_Matchmaking, L"game traffic for reservation %S is relayed through the matchmaker (%S)", Id.c_str(), From.ToString().c_str());
+                }
+            }
         }
         return false;
     }
@@ -4606,6 +4845,40 @@ bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const 
         return true;
     }
 
+    if (Kind == Rendezvous::EPacket::RelayBound)
+    {
+        auto const Confirm = [&](PeerPath& Path, Rendezvous::ERelaySide const Side)
+            {
+                std::uint64_t Sequence = 0;
+                Endpoint Observed{};
+                if (!IsRelayEndpoint(S, Path, From)
+                    || !Rendezvous::ReadRelayBound(Packet, Side, Path.Relay->SessionId, Path.Relay->Secret, Sequence, Observed.Address, Observed.Port)
+                    || Sequence > Path.Relay->Sequence || Path.Relay->Bound)
+                {
+                    return;
+                }
+                Clock::time_point const Now = Clock::now();
+                Path.Relay->Bound = true;
+                Path.Relay->NextBind = Now + k_relayKeepalive;
+                // Probes through the relay start now, so give them a full window
+                Path.ProbeUntil = std::max(Path.ProbeUntil, Now + k_probeWindow);
+                Path.NextProbe = Now;
+                MILAN_INFOW(ELOG_Matchmaking, L"relay %S bound for reservation %S (relay sees %S)", From.ToString().c_str(), Path.ReservationId.c_str(), Observed.ToString().c_str());
+            };
+        if (S.Role == EMatchmakingRole::Host)
+        {
+            for (auto& [Id, Path] : S.Joiners)
+            {
+                Confirm(Path, Rendezvous::ERelaySide::Host);
+            }
+        }
+        else if (S.Role == EMatchmakingRole::Joiner)
+        {
+            Confirm(S.HostPath, Rendezvous::ERelaySide::Joiner);
+        }
+        return true;
+    }
+
     Rendezvous::ProbeHeader Header{};
     if (!Rendezvous::PeekProbe(Packet, Header))
         return true;
@@ -4639,13 +4912,22 @@ bool CMatchmaking::On_ReceivedDatagram(FSocket* const Socket, BYTE const* const 
         std::array<std::uint8_t, Rendezvous::k_probeLength> Ack{};
         Rendezvous::WriteProbe(Ack, Rendezvous::EProbeType::Ack, Expected, Path->Pair, Header.Sequence, Path->TraversalKey);
         SendDatagram(Socket, Ack, From.Address, From.Port);
-        if (!Path->ProbedBy || !(*Path->ProbedBy == From))
+        // ProbedBy records direct paths only; the relay's own state tracks probes through it
+        if (!IsRelayEndpoint(S, *Path, From) && (!Path->ProbedBy || !(*Path->ProbedBy == From)))
         {
             Path->ProbedBy = From;
             MILAN_INFOW(ELOG_Matchmaking, L"probe received from %S (reservation %S)", From.ToString().c_str(), Path->ReservationId.c_str());
         }
         if (Path == &S.HostPath) {
             UpdateHostRedirect(S, Socket, From);
+        }
+    }
+    else if (Header.Sequence <= Path->ProbeSequence && IsRelayEndpoint(S, *Path, From))
+    {
+        if (!Path->Relay->Answered)
+        {
+            Path->Relay->Answered = true;
+            MILAN_INFOW(ELOG_Matchmaking, L"relay path verified: the peer answered our probe through %S (reservation %S)", From.ToString().c_str(), Path->ReservationId.c_str());
         }
     }
     else if (Header.Sequence <= Path->ProbeSequence && !Path->Verified)

@@ -20,6 +20,8 @@ namespace
 static_assert(Classify(k_public, k_public) == EMapping::Independent);
 static_assert(Classify(k_public, Address{ k_public.Ip, 50001 }) == EMapping::Dependent);
 static_assert(!ShouldRedirect("PublicMapped", k_public, Address{ k_public.Ip, 50001 }));
+static_assert(NextFallback(FallbackInput{ "PublicObserved", k_public, Address{ k_public.Ip, 50001 } }) == EFallback::None);
+static_assert(NextFallback(FallbackInput{ .TargetKind = "PublicObserved", .Target = k_public, .Mapped = Address{ k_public.Ip, 50001 }, .SinceTravel = k_mappedFallbackDelay }) == EFallback::Mapped);
 
 int main()
 try
@@ -43,7 +45,37 @@ try
     Check(!ShouldRedirect("PublicObserved", k_public, Address{ k_public.Ip, 0 }), "port 0 redirected");
     Check(!ShouldRedirect("PublicObserved", k_public, Address{ 0x01020304u, 61234 }), "other address redirected");
 
-    std::cout << "NAT traversal policy tests passed (mapping classification, wire names, redirect decisions).\n";
+    // The UPnP step of NextFallback, with no relay offered (RelayPolicyTests covers the relay step)
+    auto const UsesMapped = [](FallbackInput const& Input) { return NextFallback(Input) == EFallback::Mapped; };
+    FallbackInput Fallback{};
+    Fallback.TargetKind = "PublicObserved";
+    Fallback.Target = k_public;
+    Fallback.Mapped = Address{ k_public.Ip, 3074 };
+    Check(!UsesMapped(Fallback), "fell back before the delay or a mapped answer");
+    Fallback.SinceTravel = k_mappedFallbackDelay;
+    Check(UsesMapped(Fallback), "silent target not given up after the delay");
+    Fallback.TargetAnswered = true;
+    Check(!UsesMapped(Fallback), "answering target given up");
+    Fallback.TargetAnswered = false;
+    Fallback.SinceTravel = {};
+    Fallback.MappedAnswered = true;
+    Check(UsesMapped(Fallback), "answering mapped port not used early");
+    Fallback.TargetKind = "PublicReported";
+    Check(UsesMapped(Fallback), "reported target not given up");
+    Fallback.TargetKind = "Lan";
+    Check(!UsesMapped(Fallback), "LAN target given up");
+    Fallback.TargetKind = "PublicObserved";
+    Fallback.Mapped = Address{ 0x01020304u, 3074 };
+    Check(!UsesMapped(Fallback), "mapped port on another address used");
+    Fallback.Mapped = k_public;
+    Check(!UsesMapped(Fallback), "mapped port equal to target used");
+    Fallback.Mapped = Address{ k_public.Ip, 0 };
+    Check(!UsesMapped(Fallback), "mapped port 0 used");
+    Fallback.Mapped = Address{ k_public.Ip, 3074 };
+    Fallback.SinceTravel = k_relayFallbackDelay * 2;
+    Check(NextFallback(Fallback) == EFallback::Mapped, "relay used without a bound relay");
+
+    std::cout << "NAT traversal policy tests passed (mapping classification, wire names, redirect and mapped fallback decisions).\n";
 }
 catch (std::exception const& Error)
 {

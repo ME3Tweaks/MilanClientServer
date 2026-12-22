@@ -14,6 +14,12 @@
 # mm.server <url> / mm.server off or the control pipe change it while the game runs.
 url = "http://127.0.0.1:5080"
 
+[milan.network]
+# Lets the matchmaker relay game traffic when no direct connection works (used only as a last resort).
+relay = true
+# Debug: joins go through the relay and direct candidates are not probed, to test the relay path.
+# relay_only = false
+
 [milan.logging]
 suppressed = [
   # "General",

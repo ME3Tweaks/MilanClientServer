@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -57,22 +58,56 @@ namespace NatTraversal
         return (TargetKind == "PublicObserved" || TargetKind == "PublicReported") && Learned.Ip == Target.Ip && Learned.Port != 0 && Learned.Port != Target.Port;
     }
 
-    struct MappedFallbackInput
+    /** Where a joiner sends the game's traffic for its travel target when the target stays silent */
+    enum class EFallback
+    {
+        None,       // The travel target itself
+        Mapped,     // The host's UPnP-mapped port
+        Relay,      // The matchmaker's relay port for this joiner
+    };
+
+    constexpr std::chrono::milliseconds k_mappedFallbackDelay{ 3000 };
+    constexpr std::chrono::milliseconds k_relayFallbackDelay{ 6000 };
+
+    struct FallbackInput
     {
         std::string_view            TargetKind{};
         Address                     Target{};
-        Address                     Mapped{};                // Host's UPnP-mapped candidate
-        bool                        TargetAnswered{ false }; // Game traffic or a probe ack came from Target
-        bool                        MappedAnswered{ false }; // A probe ack came from Mapped
-        bool                        DelayElapsed{ false };
+        Address                     Mapped{};                   // Host's UPnP-mapped candidate, port 0 for none
+        bool                        RelayBound{ false };        // The relay confirmed this joiner's bind
+        bool                        TargetAnswered{ false };    // Game traffic arrived, or a probe ack came from Target
+        bool                        MappedAnswered{ false };    // A probe ack came from Mapped
+        bool                        DirectAnswered{ false };    // A probe ack came from any of the host's own candidates
+        bool                        RelayAnswered{ false };     // A probe ack came back through the relay
+        std::chrono::milliseconds   SinceTravel{ 0 };
+        EFallback                   Current{ EFallback::None };
     };
 
-    /**
-     * Returns if a joiner should should send the game's traffic for Target to the host's UPnP-mapped port
-     */
-    constexpr bool ShouldUseMappedFallback(MappedFallbackInput const& Input)
+    /** Returns where a joiner should send its game traffic now: the target, the host's UPnP port, or the relay */
+    constexpr EFallback NextFallback(FallbackInput const& In)
     {
-        bool const Applies = (Input.TargetKind == "PublicObserved" || Input.TargetKind == "PublicReported") && Input.Mapped.Ip == Input.Target.Ip && Input.Mapped.Port != 0 && Input.Mapped.Port != Input.Target.Port;
-        return Applies && !Input.TargetAnswered && (Input.MappedAnswered || Input.DelayElapsed);
+        if (In.TargetKind == "Relay" || In.TargetAnswered || In.Current == EFallback::Relay)
+        {
+            return In.Current;
+        }
+
+        bool const Direct = In.DirectAnswered || In.MappedAnswered;
+        bool const RelayDue = In.RelayBound && !Direct
+            && (In.SinceTravel >= k_relayFallbackDelay || (In.RelayAnswered && In.SinceTravel >= k_mappedFallbackDelay));
+        if (RelayDue)
+        {
+            return EFallback::Relay;
+        }
+        if (In.Current == EFallback::Mapped)
+        {
+            return EFallback::Mapped;
+        }
+
+        bool const MappedApplies = (In.TargetKind == "PublicObserved" || In.TargetKind == "PublicReported") && In.Mapped.Ip == In.Target.Ip && In.Mapped.Port != 0 && In.Mapped.Port != In.Target.Port;
+        if (MappedApplies && (In.MappedAnswered || In.SinceTravel >= k_mappedFallbackDelay))
+        {
+            return EFallback::Mapped;
+        }
+        return In.Current;
     }
 }

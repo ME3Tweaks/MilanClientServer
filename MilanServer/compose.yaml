@@ -30,6 +30,8 @@ services:
       - "5080:5080/tcp"
       # Must stay the same number on both sides: clients use the port from /v1/info.
       - "5081:5081/udp"
+      # The relay's ports, used once Relay:Enabled is true in config/milan.json.
+      - "5100-5299:5100-5299/udp"
     # Alternative on Linux: share the host's network stack instead of publishing ports.
     # network_mode: host
     # config/milan.json beside this file applies while the server runs (the message of the day,
@@ -42,6 +44,7 @@ services:
     environment:
       DOTNET_USE_POLLING_FILE_WATCHER: "true"
       Milan__StateFile: "/app/state/lobbies.json"
+      Milan__Relay__UsageFile: "/app/state/relay-usage.txt"
       # Any setting from MilanServer/Options.cs can be overridden as Milan__<Name>.
       # Milan__LobbyLeaseSeconds: "60"
       # Milan__TrustedProxies__0: "10.0.0.5"   # only behind a TLS reverse proxy

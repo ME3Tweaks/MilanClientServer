@@ -22,6 +22,11 @@ Without `--urls` (or `ASPNETCORE_URLS`), the server listens on `localhost:5000` 
 endpoint discovery listens on port 5081 (`UdpPort`). Clients learn that port from the server,
 so any firewall or port mapping must keep the same number.
 
+With `Relay:Enabled` (live, see Relay below), the server also forwards game traffic for joins that cannot connect
+directly. Each relayed join holds two UDP ports from `Relay:PortRangeStart`-`Relay:PortRangeEnd`
+(5100-5299, so 100 joins at once). Open the whole range in every firewall, with the same
+numbers on both sides of any port mapping.
+
 State is held in memory. After a restart, hosts register their lobbies again on their own.
 
 ## Configuration
@@ -45,6 +50,35 @@ combinations will stop the server at startup with an error naming the setting.
 | `UdpEnabled` | true | Run UDP endpoint discovery |
 | `UdpPort` | 5081 | UDP discovery port |
 | `MaxPlayersCeiling` | 16 | Largest lobby size the server accepts (1-16) |
+
+### Relay
+
+Joins that hole punching and the host's UPnP port cannot connect go through the server, as a
+last resort. A relay is only offered when the host's and the joiner's games both support it.
+Outbound relay bytes are counted per calendar month (UTC), including IP and UDP headers.
+
+Settings marked Live apply from `config/milan.json` with no restart; a bad value is ignored with a
+warning and the last good one stays in effect. Set them there, not as `Milan__Relay__*` environment
+variables, which override the file. The ports are bound the first time the relay is turned on.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Relay:Enabled` | false | Live. Offer relays to new joins. Turning it off leaves running sessions alone |
+| `Relay:IdleSeconds` | 60 | Live. A joined player's session is freed after this long without game traffic |
+| `Relay:MonthlyCapGigabytes` | 700 | Live. No new relay sessions past this many GB this month |
+| `Relay:HardCapGigabytes` | 735 | Live. All forwarding stops past this many GB this month |
+| `Relay:MaxSessionBytesPerSecond` | 65536 | Live. Per session and direction; packets over it are dropped |
+| `Relay:PortRangeStart`, `Relay:PortRangeEnd` | 5100, 5299 | UDP ports, two per relayed join |
+| `Relay:UsageFile` | empty | Keeps the month's byte count across restarts |
+
+To turn it on, add this to `config/milan.json` (inside `"Milan"`):
+
+```json
+"Relay": { "Enabled": true }
+```
+
+`/v1/stats` (full details) reports `relay` sessions, active sessions, this month's bytes and the
+caps, and the totals `relaySessionsAllocated`, `relaySessionsUsed` and `joinsCompletedViaRelay`.
 
 ### Game version and message of the day
 
@@ -197,7 +231,7 @@ Lobby keys and the server password are bearer secrets, so serve the API over TLS
 Internet, through Kestrel certificate configuration or a reverse proxy (Caddy, nginx,
 Traefik, HAProxy). Behind a proxy, bind the server to loopback
 (`ASPNETCORE_URLS=http://127.0.0.1:5080`), keep TCP 5080 closed to the public, and leave
-UDP 5081 direct. A proxy on another address must be listed in `TrustedProxies`; with
+UDP 5081 and 5082 (and the relay range) direct. A proxy on another address must be listed in `TrustedProxies`; with
 published container ports that is the Docker gateway (e.g. `172.17.0.1`).
 
 With `AccessKey` set, plain HTTP `/v1` requests get `426 https_required`, even on a LAN.
@@ -223,7 +257,7 @@ Every JSON body type needs a `[JsonSerializable]` entry in `MilanJsonContext`
 docker compose up -d --build
 ```
 
-The image listens on TCP 5080 and UDP 5081, runs as a non-root user with no shell (use
+The image listens on TCP 5080 and UDP 5081 and 5082 (plus 5100-5299 with the relay), runs as a non-root user with no shell (use
 `docker logs`), and takes any `Milan__<Setting>` environment variable. `compose.yaml`
 mounts `./config` for `milan.json` and `./state` for `StateFile`. Create `./state` for the
 container's user first: `mkdir -p state && sudo chown 1654:1654 state`.

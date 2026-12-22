@@ -50,6 +50,8 @@ bool ClientConfig::TryRead(std::wstring_view const InPath, game::string& OutErro
         MatchmakerPassword  = MLN_CONFIG_OPT(Table, "milan.matchmaker.password", std::string, std::string{}).c_str();
         MatchmakerUrl       = SelectedMatchmakerUrl();
         PortMappingEnabled  = MLN_CONFIG_OPT(Table, "milan.network.upnp", bool, true);
+        RelayEnabled        = MLN_CONFIG_OPT(Table, "milan.network.relay", bool, true);
+        RelayOnly           = MLN_CONFIG_OPT(Table, "milan.network.relay_only", bool, false);
         FpsIndependentMouse = MLN_CONFIG_OPT(Table, "milan.input.fps_independent_mouse", bool, false);
 
         // Build notices list

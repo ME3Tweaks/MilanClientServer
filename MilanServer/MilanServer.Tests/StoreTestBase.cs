@@ -22,10 +22,13 @@ public abstract class StoreTestBase
     protected SearchSettings Timings =>
         _timings ??= new SearchSettings(Live, Microsoft.Extensions.Options.Options.Create(Options), NullLogger<SearchSettings>.Instance);
 
+    // Set before the first use of Store to give it a relay.
+    protected RelayAllocator? Relay { get; set; }
+
     MatchmakingStore? _store;
     protected MatchmakingStore Store =>
         _store ??= new MatchmakingStore(Microsoft.Extensions.Options.Options.Create(Options), Time, NullLogger<MatchmakingStore>.Instance,
-            new ServerNotice(Live, NullLogger<ServerNotice>.Instance), search: Timings);
+            new ServerNotice(Live, NullLogger<ServerNotice>.Instance), relay: Relay, search: Timings);
 
     protected static LobbySnapshot State(
         long revision = 1,

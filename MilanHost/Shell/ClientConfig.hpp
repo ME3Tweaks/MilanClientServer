@@ -34,6 +34,8 @@ struct ClientConfig final
     game::string                    MatchmakerPassword{};                       // Sent to the custom server only.
 
     bool                            PortMappingEnabled{ true };
+    bool                            RelayEnabled{ true };                       // [milan.network] relay: allow the matchmaker's UDP relay.
+    bool                            RelayOnly{ false };                         // [milan.network] relay_only: debug, join through the relay and skip direct candidates.
     bool                            FpsIndependentMouse{ false };              // [milan.input] fps_independent_mouse: opt-in, changes mouse feel.
 
     // [milan.notices]: keyed by matchmaker URL mapped to the Id of the server's message of the day last shown
